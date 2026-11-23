@@ -2,10 +2,10 @@
 
 import React, { useMemo, useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
-import { Header } from "@/components/Header";
-import { FiltersSidebar } from "@/components/FiltersSidebar";
+import { Header, HeaderUser } from "@/components/Header";
+import { FiltersSidebar, CustomPreset } from "@/components/FiltersSidebar";
 import { ContestRowView } from "@/components/ContestRowView";
-import { ProblemsView } from "@/components/ProblemsView";
+import { ProblemsView, ProblemNoteData } from "@/components/ProblemsView";
 import dynamic from "next/dynamic";
 import { MostFailedView } from "@/components/MostFailedView";
 
@@ -51,6 +51,7 @@ interface AnalyzerClientProps {
   handle: string;
   isCold?: boolean;
   phase2Promise?: Promise<Phase2Result>;
+  currentUser?: HeaderUser | null;
 }
 
 function Phase2StreamReceiver({
@@ -73,6 +74,7 @@ export function AnalyzerClient({
   handle,
   isCold,
   phase2Promise,
+  currentUser,
 }: AnalyzerClientProps) {
   const searchParams = useSearchParams();
 
@@ -95,6 +97,77 @@ export function AnalyzerClient({
     if (!isCold) return "warm";
     return initialCompact?.phase2Status || (phase2Promise ? "pending" : "warm");
   });
+
+  const [customPresets, setCustomPresets] = useState<CustomPreset[]>([]);
+  const [notesMap, setNotesMap] = useState<Record<string, ProblemNoteData>>({});
+
+  useEffect(() => {
+    if (!currentUser) return;
+    fetch("/api/presets")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.presets) setCustomPresets(data.presets);
+      })
+      .catch(() => {});
+
+    fetch("/api/notes")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.notes) {
+          const map: Record<string, ProblemNoteData> = {};
+          data.notes.forEach(
+            (n: { problem_id: string; status: any; note: string | null }) => {
+              map[n.problem_id] = { status: n.status, note: n.note };
+            }
+          );
+          setNotesMap(map);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser]);
+
+  const handleSavePreset = async (name: string) => {
+    const res = await fetch("/api/presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, filters }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || "Failed to save preset");
+    }
+    if (data.preset) {
+      setCustomPresets((prev) => [...prev, data.preset]);
+    }
+  };
+
+  const handleDeletePreset = async (id: number) => {
+    const res = await fetch(`/api/presets?id=${id}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    }
+  };
+
+  const handleSaveNote = async (
+    problemId: string,
+    status: "todo" | "done" | "skipped" | null,
+    note: string | null
+  ) => {
+    const res = await fetch("/api/notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ problem_id: problemId, status, note }),
+    });
+    const data = await res.json();
+    if (res.ok && data.note) {
+      setNotesMap((prev) => ({
+        ...prev,
+        [problemId]: { status: data.note.status, note: data.note.note },
+      }));
+    }
+  };
 
   const handlePhase2Resolve = React.useCallback((res: Phase2Result) => {
     if (res.success) {
@@ -315,6 +388,7 @@ export function AnalyzerClient({
         phase2Status={phase2Status}
         onRetryPhase2={handleRetryPhase2}
         isCold={isCold}
+        currentUser={currentUser}
       />
 
       {phase2Promise && phase2Status === "pending" && (
@@ -343,6 +417,10 @@ export function AnalyzerClient({
             <FiltersSidebar
               filters={filters}
               availableTags={availableTags}
+              isLoggedIn={Boolean(currentUser)}
+              customPresets={customPresets}
+              onSavePreset={handleSavePreset}
+              onDeletePreset={handleDeletePreset}
               onChange={(nextFilters) => {
                 updateState({
                   ...urlState,
@@ -533,7 +611,12 @@ export function AnalyzerClient({
                   phase2Status={phase2Status}
                 />
               ) : (
-                <ProblemsView problems={paginatedProblems.items} />
+                <ProblemsView
+                  problems={paginatedProblems.items}
+                  notesMap={notesMap}
+                  isLoggedIn={Boolean(currentUser)}
+                  onSaveNote={handleSaveNote}
+                />
               )}
 
               {/* Pagination Controls (20 per page) - for contest and problems views */}

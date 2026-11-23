@@ -10,6 +10,13 @@ export interface HeaderProfile {
   rank: string | null;
 }
 
+export interface HeaderUser {
+  id: string;
+  email?: string;
+  displayName?: string;
+  linkedHandle?: string | null;
+}
+
 interface HeaderProps {
   handle: string;
   displayHandle: string;
@@ -18,6 +25,7 @@ interface HeaderProps {
   phase2Status?: "warm" | "pending" | "loaded" | "failed";
   onRetryPhase2?: () => void;
   isCold?: boolean;
+  currentUser?: HeaderUser | null;
 }
 
 export function Header({
@@ -28,10 +36,37 @@ export function Header({
   phase2Status = "warm",
   onRetryPhase2,
   isCold,
+  currentUser,
 }: HeaderProps) {
   const router = useRouter();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchVal, setSearchVal] = useState("");
+  const [user, setUser] = useState<HeaderUser | null>(currentUser ?? null);
+
+  useEffect(() => {
+    if (currentUser !== undefined) {
+      setUser(currentUser);
+      return;
+    }
+    async function fetchUser() {
+      try {
+        const res = await fetch("/api/account/profile");
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.profile) {
+            setUser({
+              id: data.profile.id,
+              displayName: data.profile.display_name,
+              linkedHandle: data.linkedHandle || null,
+            });
+          }
+        }
+      } catch {
+        // guest mode
+      }
+    }
+    fetchUser();
+  }, [currentUser]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -58,18 +93,41 @@ export function Header({
 
   const isPending = phase2Status === "pending";
   const isFailed = phase2Status === "failed";
+  const isMe = Boolean(
+    user?.linkedHandle &&
+      user.linkedHandle.toLowerCase() === handle.toLowerCase()
+  );
 
   return (
     <header className="w-full bg-[var(--surface)] border-b border-[var(--border)] py-4 px-6 shadow-sm">
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
         {/* Brand and Current Handle */}
-        <div className="flex items-center gap-4">
-          <a href="/" className="text-xl font-bold tracking-tight text-[var(--accent)] hover:opacity-90">
+        <div className="flex items-center gap-3">
+          <a
+            href="/"
+            className="text-xl font-bold tracking-tight text-[var(--accent)] hover:opacity-90"
+          >
             CpLore
+          </a>
+          <a
+            href="/contests"
+            className="text-xs font-semibold px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+          >
+            Calendar
           </a>
           <span className="text-[var(--muted)]">/</span>
           <div className="flex items-baseline gap-2">
-            <h1 className="text-2xl font-bold text-[var(--text)]">{displayHandle}</h1>
+            <h1 className="text-2xl font-bold text-[var(--text)]">
+              {displayHandle}
+            </h1>
+            {isMe && (
+              <span
+                data-testid="me-badge"
+                className="text-xs px-2 py-0.5 rounded-full font-bold bg-[var(--accent)] text-white shadow-xs"
+              >
+                Me
+              </span>
+            )}
             {profile?.rank && !isPending && (
               <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-[var(--border)] text-[var(--muted)] capitalize">
                 {profile.rank}
@@ -92,7 +150,7 @@ export function Header({
           </div>
         </form>
 
-        {/* Profile Stats, Sync status, and Theme Toggle */}
+        {/* Profile Stats, Auth status, and Theme Toggle */}
         <div className="flex items-center gap-4 text-sm">
           {isPending ? (
             <div className="flex items-center gap-4">
@@ -127,12 +185,16 @@ export function Header({
             <div className="flex items-center gap-4">
               <div>
                 <span className="text-[var(--muted)] text-xs block">Rating</span>
-                <span className="font-semibold text-lg text-[var(--text)]">{profile.rating}</span>
+                <span className="font-semibold text-lg text-[var(--text)]">
+                  {profile.rating}
+                </span>
               </div>
               {profile?.maxRating && (
                 <div>
                   <span className="text-[var(--muted)] text-xs block">Max</span>
-                  <span className="font-semibold text-lg text-[var(--muted)]">{profile.maxRating}</span>
+                  <span className="font-semibold text-lg text-[var(--muted)]">
+                    {profile.maxRating}
+                  </span>
                 </div>
               )}
             </div>
@@ -146,6 +208,33 @@ export function Header({
             <div className="hidden sm:block text-xs text-[var(--muted)]">
               {ageMinutes === 0 ? "Just synced" : `Cached ${ageMinutes}m ago`}
             </div>
+          )}
+
+          {/* User Auth Section */}
+          {user ? (
+            <div className="flex items-center gap-2.5">
+              <a
+                href="/settings"
+                className="text-xs font-semibold px-2.5 py-1 rounded-md bg-[var(--background)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+              >
+                {user.linkedHandle || user.displayName || "Settings"}
+              </a>
+              <form action="/auth/signout" method="POST">
+                <button
+                  type="submit"
+                  className="text-xs text-[var(--muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                >
+                  Sign out
+                </button>
+              </form>
+            </div>
+          ) : (
+            <a
+              href={`/auth/login?next=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname + window.location.search : "/")}`}
+              className="text-xs font-semibold px-2.5 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors cursor-pointer shadow-xs inline-block"
+            >
+              Sign in with Google
+            </a>
           )}
 
           <ThemeToggle />

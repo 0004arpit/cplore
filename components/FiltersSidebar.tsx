@@ -4,11 +4,21 @@ import { ProblemStatus } from "@/lib/providers/codeforces/classify";
 import { DIVISION_ORDER } from "@/lib/providers/codeforces/division";
 import { BUILTIN_PRESETS, getPresetById, presetMatchesFilters } from "@/lib/analyzer/presets";
 
+export interface CustomPreset {
+  id: number;
+  name: string;
+  filters: Partial<AnalyzerFilters>;
+}
+
 interface FiltersSidebarProps {
   filters: AnalyzerFilters;
   availableTags: string[];
   onChange: (filters: AnalyzerFilters) => void;
   onClear: () => void;
+  isLoggedIn?: boolean;
+  customPresets?: CustomPreset[];
+  onSavePreset?: (name: string) => Promise<void>;
+  onDeletePreset?: (id: number) => Promise<void>;
 }
 
 export function FiltersSidebar({
@@ -16,7 +26,15 @@ export function FiltersSidebar({
   availableTags,
   onChange,
   onClear,
+  isLoggedIn = false,
+  customPresets = [],
+  onSavePreset,
+  onDeletePreset,
 }: FiltersSidebarProps) {
+  const [isSavingPreset, setIsSavingPreset] = React.useState(false);
+  const [newPresetName, setNewPresetName] = React.useState("");
+  const [selectedCustomId, setSelectedCustomId] = React.useState<number | null>(null);
+  const [savingError, setSavingError] = React.useState<string | null>(null);
   const toggleStatus = (st: ProblemStatus) => {
     const current = filters.status ?? [];
     const next = current.includes(st)
@@ -63,55 +81,182 @@ export function FiltersSidebar({
         </button>
       </div>
 
-      {/* Filter Presets (Phase 4 Seam) */}
+      {/* Filter Presets */}
       <div className="pb-4 border-b border-[var(--border)]">
-        <label className="block text-xs font-semibold text-[var(--muted)] uppercase tracking-wider mb-2">
-          Filter Preset
-        </label>
+        <div className="flex items-center justify-between mb-2">
+          <label className="text-xs font-semibold text-[var(--muted)] uppercase tracking-wider">
+            Filter Preset
+          </label>
+          {selectedCustomId && onDeletePreset && (
+            <button
+              type="button"
+              onClick={async () => {
+                await onDeletePreset(selectedCustomId);
+                setSelectedCustomId(null);
+              }}
+              className="text-[11px] text-[var(--status-red)] hover:underline"
+            >
+              Delete
+            </button>
+          )}
+        </div>
         <div className="space-y-2">
           <select
-            value={activePreset?.id || ""}
+            value={
+              selectedCustomId
+                ? `custom-${selectedCustomId}`
+                : activePreset?.id || ""
+            }
             onChange={(e) => {
-              const p = getPresetById(e.target.value);
-              if (p) {
-                onChange({
-                  status: p.filters.status,
-                  divisions: p.filters.divisions,
-                  ratingMin: p.filters.ratingMin !== undefined ? p.filters.ratingMin : null,
-                  ratingMax: p.filters.ratingMax !== undefined ? p.filters.ratingMax : null,
-                  tags: p.filters.tags,
-                  tagMode: p.filters.tagMode,
-                  exTags: p.filters.exTags,
-                  from: p.filters.from ?? null,
-                  to: p.filters.to ?? null,
-                  hideSolved: p.filters.hideSolved ?? false,
-                });
+              const val = e.target.value;
+              if (val.startsWith("custom-")) {
+                const id = parseInt(val.replace("custom-", ""), 10);
+                const cp = customPresets.find((p) => p.id === id);
+                if (cp) {
+                  setSelectedCustomId(id);
+                  onChange({
+                    status: cp.filters.status,
+                    divisions: cp.filters.divisions,
+                    ratingMin:
+                      cp.filters.ratingMin !== undefined
+                        ? cp.filters.ratingMin
+                        : null,
+                    ratingMax:
+                      cp.filters.ratingMax !== undefined
+                        ? cp.filters.ratingMax
+                        : null,
+                    tags: cp.filters.tags,
+                    tagMode: cp.filters.tagMode,
+                    exTags: cp.filters.exTags,
+                    from: cp.filters.from ?? null,
+                    to: cp.filters.to ?? null,
+                    hideSolved: cp.filters.hideSolved ?? false,
+                  });
+                }
+              } else {
+                setSelectedCustomId(null);
+                const p = getPresetById(val);
+                if (p) {
+                  onChange({
+                    status: p.filters.status,
+                    divisions: p.filters.divisions,
+                    ratingMin:
+                      p.filters.ratingMin !== undefined
+                        ? p.filters.ratingMin
+                        : null,
+                    ratingMax:
+                      p.filters.ratingMax !== undefined
+                        ? p.filters.ratingMax
+                        : null,
+                    tags: p.filters.tags,
+                    tagMode: p.filters.tagMode,
+                    exTags: p.filters.exTags,
+                    from: p.filters.from ?? null,
+                    to: p.filters.to ?? null,
+                    hideSolved: p.filters.hideSolved ?? false,
+                  });
+                }
               }
             }}
             className="w-full bg-[var(--background)] border border-[var(--border)] rounded px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none"
           >
             <option value="">Custom / None</option>
-            {BUILTIN_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
+            <optgroup label="Built-in Presets">
+              {BUILTIN_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </optgroup>
+            {customPresets.length > 0 && (
+              <optgroup label="My Saved Presets">
+                {customPresets.map((cp) => (
+                  <option key={`custom-${cp.id}`} value={`custom-${cp.id}`}>
+                    {cp.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
 
-          <button
-            type="button"
-            disabled
-            title="Sign in to save custom presets (coming in Phase 4)"
-            className="w-full px-2.5 py-1 text-xs rounded border border-[var(--border)] bg-[var(--background)] text-[var(--muted)] opacity-60 cursor-not-allowed flex items-center justify-center gap-1.5"
-          >
-            <span>Save Preset</span>
-            <span className="text-[10px] px-1 rounded bg-[var(--surface)] text-[var(--muted)] border border-[var(--border)]">
-              P4
-            </span>
-          </button>
-          <p className="text-[10px] text-[var(--muted)] leading-tight">
-            Sign in to save custom presets (coming in Phase 4)
-          </p>
+          {isLoggedIn ? (
+            isSavingPreset ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newPresetName.trim() || !onSavePreset) return;
+                  setSavingError(null);
+                  try {
+                    await onSavePreset(newPresetName.trim());
+                    setIsSavingPreset(false);
+                    setNewPresetName("");
+                  } catch (err: unknown) {
+                    if (err instanceof Error) {
+                      setSavingError(err.message);
+                    } else {
+                      setSavingError("Failed to save preset");
+                    }
+                  }
+                }}
+                className="space-y-1.5 pt-1"
+              >
+                <input
+                  type="text"
+                  placeholder="Preset name (e.g. Div2 Graphs)"
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  maxLength={60}
+                  className="w-full px-2 py-1 text-xs rounded border border-[var(--border)] bg-[var(--background)] text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
+                  autoFocus
+                />
+                {savingError && (
+                  <p className="text-[10px] text-[var(--status-red)]">
+                    {savingError}
+                  </p>
+                )}
+                <div className="flex gap-1.5">
+                  <button
+                    type="submit"
+                    className="flex-1 px-2 py-1 text-xs font-semibold rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white transition-colors cursor-pointer"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSavingPreset(false);
+                      setSavingError(null);
+                    }}
+                    className="px-2 py-1 text-xs rounded border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsSavingPreset(true)}
+                className="w-full px-2.5 py-1 text-xs rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--accent)] text-[var(--text)] transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <span>Save Current Filters</span>
+              </button>
+            )
+          ) : (
+            <div>
+              <button
+                type="button"
+                disabled
+                title="Sign in to save custom presets"
+                className="w-full px-2.5 py-1 text-xs rounded border border-[var(--border)] bg-[var(--background)] text-[var(--muted)] opacity-60 cursor-not-allowed flex items-center justify-center gap-1.5"
+              >
+                <span>Save Preset</span>
+              </button>
+              <p className="text-[10px] text-[var(--muted)] leading-tight mt-1">
+                Sign in to save custom presets
+              </p>
+            </div>
+          )}
         </div>
       </div>
 

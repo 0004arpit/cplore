@@ -8,6 +8,8 @@ import {
 } from "@/lib/analyzer/service";
 import { AnalyzerClient } from "@/components/AnalyzerClient";
 import { parseUrlState } from "@/lib/analyzer/url-state";
+import { createClient } from "@/lib/supabase/server";
+import { HeaderUser } from "@/components/Header";
 
 export const maxDuration = 60;
 
@@ -39,6 +41,33 @@ export default async function AnalyzerPage({
     "127.0.0.1";
 
   const tPageStart = performance.now();
+
+  let currentUser: HeaderUser | null = null;
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user: authUser },
+    } = await supabase.auth.getUser();
+    if (authUser) {
+      const { data: handleRow } = await supabase
+        .from("linked_handles")
+        .select("handle, display_handle")
+        .eq("user_id", authUser.id)
+        .eq("platform", "codeforces")
+        .maybeSingle();
+
+      currentUser = {
+        id: authUser.id,
+        email: authUser.email,
+        displayName:
+          (authUser.user_metadata?.full_name as string) || undefined,
+        linkedHandle: handleRow?.display_handle || handleRow?.handle || null,
+      };
+    }
+  } catch {
+    // Guest or unconfigured credentials
+  }
+
   // Phase 1: Returns full contest and problem matrix immediately
   const p1 = await fetchAnalyzerPhase1(handle, ip);
   const phase1ServerMs = Math.round(performance.now() - tPageStart);
@@ -113,6 +142,7 @@ export default async function AnalyzerPage({
         initialUrlState={initialUrlState}
         handle={handle}
         isCold={false}
+        currentUser={currentUser}
       />
     );
   }
@@ -128,6 +158,7 @@ export default async function AnalyzerPage({
       handle={handle}
       isCold={true}
       phase2Promise={phase2Promise}
+      currentUser={currentUser}
     />
   );
 }

@@ -8,6 +8,7 @@
     "start": "next start",
     "sync:cf": "node --env-file-if-exists=.env.local --import tsx --conditions=react-server scripts/sync-cf.ts",
     "canary": "node --env-file-if-exists=.env.local --import tsx --conditions=react-server scripts/canary.ts",
+    "telegram:webhook": "node --env-file-if-exists=.env.local --import tsx --conditions=react-server scripts/telegram-webhook.ts",
     "test": "vitest run"
   },
   "dependencies": {

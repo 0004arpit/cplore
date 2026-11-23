@@ -7,8 +7,28 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 export default function HomePage() {
   const [handle, setHandle] = useState("");
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [user, setUser] = useState<{
+    id: string;
+    displayName?: string;
+    linkedHandle?: string | null;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    fetch("/api/account/profile")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.profile) {
+          setUser({
+            id: data.profile.id,
+            displayName: data.profile.display_name,
+            linkedHandle: data.linkedHandle || null,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     try {
@@ -49,8 +69,41 @@ export default function HomePage() {
 
   return (
     <div className="flex-1 flex flex-col">
-      <div className="w-full flex justify-end p-4 max-w-7xl mx-auto">
-        <ThemeToggle />
+      <div className="w-full flex justify-between items-center p-4 max-w-7xl mx-auto">
+        <a
+          href="/contests"
+          className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors flex items-center gap-1.5 shadow-xs"
+        >
+          <span>📅 Upcoming Contests</span>
+        </a>
+        <div className="flex items-center gap-3">
+          {user ? (
+            <div className="flex items-center gap-2">
+              <a
+                href="/settings"
+                className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors shadow-xs"
+              >
+                {user.linkedHandle || user.displayName || "Settings"}
+              </a>
+              <form action="/auth/signout" method="POST">
+                <button
+                  type="submit"
+                  className="text-xs text-[var(--muted)] hover:text-[var(--text)] transition-colors cursor-pointer px-1 py-1"
+                >
+                  Sign out
+                </button>
+              </form>
+            </div>
+          ) : (
+            <a
+              href="/auth/login?next=/"
+              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] transition-colors shadow-xs"
+            >
+              Sign in with Google
+            </a>
+          )}
+          <ThemeToggle />
+        </div>
       </div>
       <main className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-2xl mx-auto">
       <div className="mb-8">
@@ -99,6 +152,17 @@ export default function HomePage() {
           ))}
         </div>
       )}
+
+      {/* Quick link to Calendar */}
+      <div className="mt-10 pt-6 border-t border-[var(--border)] w-full text-center">
+        <a
+          href="/contests"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--text)] transition-colors"
+        >
+          <span>📅 View Upcoming Codeforces Contests & ICS Feed</span>
+          <span className="text-[var(--accent)]">→</span>
+        </a>
+      </div>
     </main>
     </div>
   );
