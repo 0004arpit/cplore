@@ -1,3 +1,5 @@
+import { acquireGlobalThrottle } from "@/lib/ratelimit";
+
 export class CodeforcesUnavailableError extends Error {
   readonly code = "codeforces_unavailable";
   readonly statusCode = 503;
@@ -93,12 +95,15 @@ export interface CfFetchOptions {
   fetchFn?: typeof fetch;
   retryDelayMs?: number;
   signal?: AbortSignal;
+  throttleFn?: () => Promise<boolean>;
+  skipThrottle?: boolean;
 }
 
 /**
  * HTTP wrapper for Codeforces API.
  * Rules:
  * - Only Codeforces host is fetched (SSRF safeguard).
+ * - All outbound calls await the global throttle (15.4) before execution.
  * - HTTP 200 with {"status":"FAILED"} is an ERROR.
  * - HTTP 503 is an ERROR.
  * - Retry ONCE after ~2.5s, then throw CodeforcesUnavailableError (HTTP 503).
@@ -121,30 +126,82 @@ export async function cfFetch<T>(
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      console.log(`[CF_CALL] ${new URL(url).pathname}`);
+      const tThrottleStart = performance.now();
+      // Enforce global throttle before every outbound Codeforces request (spec 15.4 & C2)
+      if (!options?.skipThrottle) {
+        const throttleAcquirer = options?.throttleFn ?? acquireGlobalThrottle;
+        const acquired = await throttleAcquirer();
+        if (!acquired) {
+          throw new CodeforcesUnavailableError("Codeforces throttle is busy. Please try again shortly.");
+        }
+      }
+      const throttleWaitMs = Math.round(performance.now() - tThrottleStart);
+
+      const requestHeaders: Record<string, string> = {
+        Accept: "application/json",
+        "User-Agent": "CpLore/1.0",
+        "Accept-Encoding": "gzip, deflate, br",
+      };
+
+      console.log(`[CF_REQ_HEADERS]`, JSON.stringify(requestHeaders));
+
+      const tFetchStart = performance.now();
       const response = await fetcher(url, {
         signal: options?.signal,
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "CpLore/1.0",
-        },
+        headers: requestHeaders,
       });
+      const ttfbMs = Math.round(performance.now() - tFetchStart);
 
-      // Try to inspect JSON body
+      const contentEncoding = response.headers?.get ? (response.headers.get("content-encoding") || "none") : "none";
+      console.log(`[CF_RES_ENCODING]`, contentEncoding);
+
+      const tDownloadStart = performance.now();
+      let bodyText = "";
       let json: { status?: string; comment?: string; result?: unknown } | null = null;
-      try {
+
+      if (typeof response.text === "function") {
+        bodyText = await response.text();
+      } else if (typeof response.json === "function") {
         json = await response.json();
-      } catch {
-        // Response is not JSON
+        bodyText = JSON.stringify(json);
       }
+      const downloadMs = Math.round(performance.now() - tDownloadStart);
+
+      const decodedBytes = Buffer.byteLength(bodyText, "utf8");
+      const wireBytes = response.headers?.get && response.headers.get("content-length")
+        ? parseInt(response.headers.get("content-length")!, 10)
+        : decodedBytes;
+
+      const tParseStart = performance.now();
+      if (!json && bodyText) {
+        try {
+          json = JSON.parse(bodyText);
+        } catch {
+          // Response is not JSON
+        }
+      }
+      const jsonParseMs = Math.round(performance.now() - tParseStart);
+
+      console.log(`[CF_METRICS]`, JSON.stringify({
+        url: new URL(url).pathname,
+        throttleWaitMs,
+        ttfbMs,
+        downloadMs,
+        contentEncoding,
+        wireBytes,
+        decodedBytes,
+        jsonParseMs,
+      }));
 
       // Exact not-found reply observed from live Codeforces API curl:
-      // {"status":"FAILED","comment":"handles: User with handle <handle> not found"}
-      // Only this specific response becomes CodeforcesUserNotFoundError (HTTP 404, zero retries).
+      // user.info: {"status":"FAILED","comment":"handles: User with handle <handle> not found"}
+      // user.status: {"status":"FAILED","comment":"handle: User with handle <handle> not found"}
+      // user.rating: {"status":"FAILED","comment":"handle: User <handle> not found"}
+      // Only these specific responses become CodeforcesUserNotFoundError (HTTP 404, zero retries).
       const isUserNotFound =
         json?.status === "FAILED" &&
         typeof json.comment === "string" &&
-        /^handles:\s*User with handle .* not found$/i.test(json.comment.trim());
+        /^handles?:\s*User (?:with handle )?.* not found$/i.test(json.comment.trim());
 
       if (isUserNotFound) {
         throw new CodeforcesUserNotFoundError(json!.comment!);
@@ -170,6 +227,11 @@ export async function cfFetch<T>(
     } catch (err: unknown) {
       // User not found should not retry; fail immediately with 404
       if (err instanceof CodeforcesUserNotFoundError) {
+        throw err;
+      }
+
+      // Throttle failure should not retry (throttle already polled for 10s)
+      if (err instanceof CodeforcesUnavailableError && err.message.includes("throttle is busy")) {
         throw err;
       }
 

@@ -15,9 +15,20 @@ interface HeaderProps {
   displayHandle: string;
   profile: HeaderProfile | null;
   ageMinutes?: number;
+  phase2Status?: "warm" | "pending" | "loaded" | "failed";
+  onRetryPhase2?: () => void;
+  isCold?: boolean;
 }
 
-export function Header({ handle, displayHandle, profile, ageMinutes }: HeaderProps) {
+export function Header({
+  handle,
+  displayHandle,
+  profile,
+  ageMinutes,
+  phase2Status = "warm",
+  onRetryPhase2,
+  isCold,
+}: HeaderProps) {
   const router = useRouter();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchVal, setSearchVal] = useState("");
@@ -45,6 +56,9 @@ export function Header({ handle, displayHandle, profile, ageMinutes }: HeaderPro
     router.push(`/cf/${encodeURIComponent(trimmed)}`);
   };
 
+  const isPending = phase2Status === "pending";
+  const isFailed = phase2Status === "failed";
+
   return (
     <header className="w-full bg-[var(--surface)] border-b border-[var(--border)] py-4 px-6 shadow-sm">
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
@@ -56,7 +70,7 @@ export function Header({ handle, displayHandle, profile, ageMinutes }: HeaderPro
           <span className="text-[var(--muted)]">/</span>
           <div className="flex items-baseline gap-2">
             <h1 className="text-2xl font-bold text-[var(--text)]">{displayHandle}</h1>
-            {profile?.rank && (
+            {profile?.rank && !isPending && (
               <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-[var(--border)] text-[var(--muted)] capitalize">
                 {profile.rank}
               </span>
@@ -80,7 +94,36 @@ export function Header({ handle, displayHandle, profile, ageMinutes }: HeaderPro
 
         {/* Profile Stats, Sync status, and Theme Toggle */}
         <div className="flex items-center gap-4 text-sm">
-          {profile?.rating !== null && profile?.rating !== undefined ? (
+          {isPending ? (
+            <div className="flex items-center gap-4">
+              <div>
+                <span className="text-[var(--muted)] text-xs block">Rating</span>
+                <span className="inline-block w-14 h-5 bg-[var(--border)] rounded animate-pulse mt-0.5" />
+              </div>
+              <div>
+                <span className="text-[var(--muted)] text-xs block">Max</span>
+                <span className="inline-block w-14 h-5 bg-[var(--border)] rounded animate-pulse mt-0.5" />
+              </div>
+              {isCold && (
+                <span className="hidden sm:inline-block text-xs px-2 py-0.5 rounded bg-[var(--border)] text-[var(--muted)]">
+                  First lookup takes a few seconds...
+                </span>
+              )}
+            </div>
+          ) : isFailed ? (
+            <div className="flex items-center gap-2 px-3 py-1 bg-amber-500/10 border border-amber-500/20 rounded-lg text-xs text-amber-600 dark:text-amber-400">
+              <span>Rating data unavailable: Codeforces did not respond.</span>
+              {onRetryPhase2 && (
+                <button
+                  type="button"
+                  onClick={onRetryPhase2}
+                  className="px-2 py-0.5 bg-amber-600 text-white rounded font-medium hover:bg-amber-700 transition-colors"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          ) : profile?.rating !== null && profile?.rating !== undefined ? (
             <div className="flex items-center gap-4">
               <div>
                 <span className="text-[var(--muted)] text-xs block">Rating</span>
@@ -99,7 +142,7 @@ export function Header({ handle, displayHandle, profile, ageMinutes }: HeaderPro
             </span>
           )}
 
-          {ageMinutes !== undefined && (
+          {ageMinutes !== undefined && !isPending && (
             <div className="hidden sm:block text-xs text-[var(--muted)]">
               {ageMinutes === 0 ? "Just synced" : `Cached ${ageMinutes}m ago`}
             </div>

@@ -1,5 +1,6 @@
 import { ProblemStatus } from "../providers/codeforces/classify";
 import { ContestSortField, ProblemSortField, SortDirection } from "./sort";
+import { UnsolvedMode } from "./contest-boxes";
 
 export interface AnalyzerUrlState {
   view: "contest" | "problems";
@@ -12,6 +13,7 @@ export interface AnalyzerUrlState {
   tags: string[];
   hide: boolean;
   page: number;
+  unsolved: UnsolvedMode;
 }
 
 export const DEFAULT_URL_STATE: AnalyzerUrlState = {
@@ -25,6 +27,7 @@ export const DEFAULT_URL_STATE: AnalyzerUrlState = {
   tags: [],
   hide: false,
   page: 1,
+  unsolved: "both",
 };
 
 /**
@@ -63,6 +66,10 @@ export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
   const parsedPage = pageParam ? parseInt(pageParam, 10) : 1;
   const page = !isNaN(parsedPage) && parsedPage > 0 ? parsedPage : 1;
 
+  const unsolvedParam = searchParams.get("unsolved");
+  const unsolved: UnsolvedMode =
+    unsolvedParam === "attempted_only" || unsolvedParam === "never_only" ? unsolvedParam : "both";
+
   return {
     view,
     sort,
@@ -74,6 +81,7 @@ export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
     tags,
     hide,
     page,
+    unsolved,
   };
 }
 
@@ -94,6 +102,7 @@ export function serializeUrlState(state: AnalyzerUrlState): string {
   if (state.tags.length > 0) params.set("tags", state.tags.join(","));
   if (state.hide) params.set("hide", "1");
   if (state.page > 1) params.set("page", state.page.toString());
+  if (state.unsolved && state.unsolved !== "both") params.set("unsolved", state.unsolved);
 
   const qs = params.toString();
   return qs ? `?${qs}` : "";

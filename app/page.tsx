@@ -62,11 +62,12 @@ export default function HomePage() {
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="w-full relative">
+      <form onSubmit={handleSubmit} action="/cf" method="GET" className="w-full relative">
         <div className="flex items-center border-2 border-[var(--border)] focus-within:border-[var(--accent)] rounded-xl bg-[var(--surface)] p-2 shadow-sm transition-colors">
           <input
             ref={inputRef}
             type="text"
+            name="handle"
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
             placeholder="Search Codeforces handle... (press '/' to focus)"

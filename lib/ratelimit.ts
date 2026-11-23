@@ -63,7 +63,7 @@ export async function retryAcquireLock(
   return false;
 }
 
-function checkInMemoryRateLimit(
+export function checkInMemoryRateLimit(
   key: string,
   limit: number,
   windowMs: number,

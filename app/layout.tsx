@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import "./globals.css";
 import { Footer } from "@/components/Footer";
 
@@ -9,11 +10,13 @@ export const metadata: Metadata = {
   description: "Public Codeforces profile and contest performance analyzer.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const nonce = (await headers()).get("x-nonce") || undefined;
+
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <body className="min-h-screen flex flex-col bg-[var(--background)] text-[var(--text)] antialiased">

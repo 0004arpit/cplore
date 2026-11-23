@@ -5,6 +5,7 @@ import {
   getThrottleKey,
   calculateWindowReset,
   retryAcquireLock,
+  checkInMemoryRateLimit,
 } from "../lib/ratelimit";
 
 describe("ratelimit pure logic", () => {
@@ -99,5 +100,41 @@ describe("ratelimit pure logic", () => {
     // Client 2 attempts while held -> null
     const res2 = await fakeRedis.set("test:lock", "1", { nx: true, px: 2100 });
     expect(res2).toBeNull();
+  });
+
+  it("strictly enforces cached rate limit boundary of exactly 60 requests per minute (A2)", () => {
+    const store = new Map<string, number[]>();
+    const key = "192.168.1.1";
+    const limit = 60;
+    const windowMs = 60_000;
+
+    for (let i = 1; i <= limit; i++) {
+      const res = checkInMemoryRateLimit(key, limit, windowMs, store);
+      expect(res.success).toBe(true);
+      expect(res.remaining).toBe(limit - i);
+    }
+
+    // 61st request must fail
+    const blocked = checkInMemoryRateLimit(key, limit, windowMs, store);
+    expect(blocked.success).toBe(false);
+    expect(blocked.remaining).toBe(0);
+  });
+
+  it("strictly enforces uncached rate limit boundary of exactly 5 requests per minute (A2)", () => {
+    const store = new Map<string, number[]>();
+    const key = "192.168.1.2";
+    const limit = 5;
+    const windowMs = 60_000;
+
+    for (let i = 1; i <= limit; i++) {
+      const res = checkInMemoryRateLimit(key, limit, windowMs, store);
+      expect(res.success).toBe(true);
+      expect(res.remaining).toBe(limit - i);
+    }
+
+    // 6th request must fail
+    const blocked = checkInMemoryRateLimit(key, limit, windowMs, store);
+    expect(blocked.success).toBe(false);
+    expect(blocked.remaining).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 import React from "react";
 import { ProblemWithContestContext } from "@/lib/analyzer/sort";
 import { ProblemStatus } from "@/lib/providers/codeforces/classify";
+import { formatDateUtc, formatNumber } from "@/lib/format";
 
 interface ProblemsViewProps {
   problems: ProblemWithContestContext[];
@@ -29,14 +30,24 @@ function formatFails(fails: Record<string, number>): string {
   return parts.length > 0 ? parts.join(", ") : "-";
 }
 
-function getStatusBadge(status: ProblemStatus) {
+function getStatusBadge(status: ProblemStatus, mode?: "C" | "O" | "V" | "P" | null) {
   switch (status) {
-    case "solved_in_contest":
+    case "solved_in_contest": {
+      const badge = mode === "C" ? "L" : mode === "V" ? "V" : mode === "O" ? "O" : null;
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold bg-[var(--status-green)] text-white">
           <span>✓</span> Solved
+          {badge && (
+            <span
+              className="px-1 rounded bg-black/25 text-[10px] font-bold tracking-wider"
+              title={badge === "L" ? "Live" : badge === "V" ? "Virtual" : "Out of Competition"}
+            >
+              {badge}
+            </span>
+          )}
         </span>
       );
+    }
     case "upsolved":
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold bg-[var(--status-gold)] text-white">
@@ -76,9 +87,7 @@ export function ProblemsView({ problems }: ProblemsViewProps) {
         </thead>
         <tbody className="divide-y divide-[var(--border)]">
           {problems.map((p) => {
-            const dateStr = p.contestStart
-              ? new Date(p.contestStart).toLocaleDateString()
-              : "-";
+            const dateStr = formatDateUtc(p.contestStart);
 
             return (
               <tr key={p.id} className="hover:bg-[var(--background)] transition-colors">
@@ -110,7 +119,7 @@ export function ProblemsView({ problems }: ProblemsViewProps) {
                   )}
                 </td>
 
-                <td className="py-3 px-4">{getStatusBadge(p.status)}</td>
+                <td className="py-3 px-4">{getStatusBadge(p.status, p.mode)}</td>
 
                 <td className="py-3 px-4 font-mono text-xs">
                   {p.rating !== null ? (
@@ -145,7 +154,7 @@ export function ProblemsView({ problems }: ProblemsViewProps) {
                 </td>
 
                 <td className="py-3 px-4 text-xs text-[var(--muted)]">
-                  {p.solvedBy.toLocaleString()}
+                  {formatNumber(p.solvedBy)}
                 </td>
               </tr>
             );

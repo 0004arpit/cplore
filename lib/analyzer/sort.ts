@@ -29,6 +29,22 @@ export function compareProblemRating(
   return dir === "asc" ? a - b : b - a;
 }
 
+/**
+ * Null-safe ratingChange comparator:
+ * Null rating changes sort LAST in ascending order,
+ * and FIRST in descending order.
+ */
+export function compareRatingChange(
+  a: number | null,
+  b: number | null,
+  dir: SortDirection = "asc"
+): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return dir === "asc" ? 1 : -1;
+  if (b === null) return dir === "asc" ? -1 : 1;
+  return dir === "asc" ? a - b : b - a;
+}
+
 export function sortContests(
   contests: ResponseContest[],
   field: ContestSortField = "date",
@@ -45,9 +61,8 @@ export function sortContests(
       const idxB = DIVISION_ORDER.indexOf((b.division as Division) ?? "other");
       cmp = idxA - idxB;
     } else if (field === "ratingChange") {
-      const rcA = a.ratingChange ?? -Infinity;
-      const rcB = b.ratingChange ?? -Infinity;
-      cmp = rcA - rcB;
+      const rcCmp = compareRatingChange(a.ratingChange, b.ratingChange, dir);
+      if (rcCmp !== 0) return rcCmp;
     }
     return dir === "asc" ? cmp : -cmp;
   });
@@ -85,9 +100,8 @@ export function sortProblems(
     } else if (field === "index") {
       cmp = a.index.localeCompare(b.index);
     } else if (field === "ratingChange") {
-      const rcA = a.contestRatingChange ?? -Infinity;
-      const rcB = b.contestRatingChange ?? -Infinity;
-      cmp = rcA - rcB;
+      const rcCmp = compareRatingChange(a.contestRatingChange, b.contestRatingChange, dir);
+      if (rcCmp !== 0) return rcCmp;
     }
 
     return dir === "asc" ? cmp : -cmp;
