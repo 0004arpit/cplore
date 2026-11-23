@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { calculatePosition, calculateGroup } from "../lib/providers/codeforces/catalog";
+import {
+  calculatePosition,
+  calculateGroup,
+  isContestChanged,
+  isProblemChanged,
+} from "../lib/providers/codeforces/catalog";
+import { NormalizedContest, NormalizedProblem } from "../lib/providers/types";
 
 /**
  * Pure simulation of recompute_canonical_ids SQL logic:
@@ -83,4 +89,52 @@ describe("canonicalisation pure logic", () => {
     expect(calculateGroup("C1")).toBe("C");
     expect(calculateGroup("F2")).toBe("F");
   });
+
+  it("isContestChanged returns true on null existing or differing properties", () => {
+    const base: NormalizedContest = {
+      id: "cf:1000",
+      platform: "codeforces",
+      name: "Round 1000",
+      type: "CF",
+      division: "div2",
+      phase: "FINISHED",
+      start_time: "2024-01-01T12:00:00.000Z",
+      duration_seconds: 7200,
+      url: "https://codeforces.com/contest/1000",
+      revision: 0,
+      updated_at: "2024-01-01T12:00:00.000Z",
+    };
+
+    expect(isContestChanged(base, null)).toBe(true);
+    expect(isContestChanged(base, { ...base })).toBe(false);
+    expect(isContestChanged(base, { ...base, name: "Renamed" })).toBe(true);
+    expect(isContestChanged(base, { ...base, phase: "BEFORE" })).toBe(true);
+    expect(isContestChanged(base, { ...base, duration_seconds: 9000 })).toBe(true);
+  });
+
+  it("isProblemChanged returns true on null existing or differing properties", () => {
+    const base: NormalizedProblem = {
+      id: "cf:1000:A",
+      platform: "codeforces",
+      contest_id: "cf:1000",
+      problem_index: "A",
+      position: 1,
+      name: "Problem A",
+      rating: 800,
+      tags: ["math"],
+      solved_count: 500,
+      contest_start: "2024-01-01T12:00:00.000Z",
+      division: "div2",
+      canonical_id: "cf:1000:A",
+      url: "https://codeforces.com/contest/1000/problem/A",
+      updated_at: "2024-01-01T12:00:00.000Z",
+    };
+
+    expect(isProblemChanged(base, null)).toBe(true);
+    expect(isProblemChanged(base, { ...base })).toBe(false);
+    expect(isProblemChanged(base, { ...base, solved_count: 501 })).toBe(true);
+    expect(isProblemChanged(base, { ...base, rating: 900 })).toBe(true);
+    expect(isProblemChanged(base, { ...base, tags: ["greedy"] })).toBe(true);
+  });
 });
+

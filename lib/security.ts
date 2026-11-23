@@ -21,3 +21,4 @@ export function verifyBearer(headerValue: string | null | undefined, expectedSec
 
   return crypto.timingSafeEqual(tokenBuf, secretBuf);
 }
+

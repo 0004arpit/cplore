@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
-import { cfFetch, CodeforcesUnavailableError } from "../lib/providers/codeforces/client";
+import {
+  cfFetch,
+  CodeforcesUnavailableError,
+  CodeforcesUserNotFoundError,
+} from "../lib/providers/codeforces/client";
 
 describe("cfFetch pure client wrapper", () => {
   it("blocks non-Codeforces hosts (SSRF safeguard)", async () => {
@@ -47,7 +51,28 @@ describe("cfFetch pure client wrapper", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("retries once on status FAILED and throws CodeforcesUnavailableError on second failure", async () => {
+  it("(a) not-found reply throws CodeforcesUserNotFoundError with zero retries", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      status: 400,
+      ok: false,
+      json: async () => ({
+        status: "FAILED",
+        comment: "handles: User with handle nonexistent_user not found",
+      }),
+    });
+
+    await expect(
+      cfFetch("https://codeforces.com/api/user.info?handles=nonexistent_user", {
+        fetchFn: mockFetch as unknown as typeof fetch,
+        retryDelayMs: 0,
+      })
+    ).rejects.toThrow(CodeforcesUserNotFoundError);
+
+    // Verifies zero retries (called exactly once)
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("(b) FAILED 'limit exceeded' retries once then throws CodeforcesUnavailableError", async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       status: 200,
       ok: true,
@@ -64,7 +89,7 @@ describe("cfFetch pure client wrapper", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("throws CodeforcesUnavailableError when both attempts fail with HTTP 503", async () => {
+  it("(c) HTTP 503 retries once then throws CodeforcesUnavailableError", async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       status: 503,
       ok: false,
@@ -80,4 +105,43 @@ describe("cfFetch pure client wrapper", () => {
 
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
+
+  it("(d) any other FAILED comment retries once then throws CodeforcesUnavailableError (NOT 404)", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ status: "FAILED", comment: "contestId: Contest not found" }),
+    });
+
+    const promise = cfFetch("https://codeforces.com/api/contest.standings?contestId=999999", {
+      fetchFn: mockFetch as unknown as typeof fetch,
+      retryDelayMs: 0,
+    });
+
+    await expect(promise).rejects.toThrow(CodeforcesUnavailableError);
+    await expect(promise).rejects.not.toThrow(CodeforcesUserNotFoundError);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("(e) HTTP 400 whose body is not the not-found reply retries once then throws CodeforcesUnavailableError (NOT 404)", async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      status: 400,
+      ok: false,
+      statusText: "Bad Request",
+      json: async () => ({
+        status: "FAILED",
+        comment: "handles: Invalid handle characters",
+      }),
+    });
+
+    const promise = cfFetch("https://codeforces.com/api/user.info?handles=***", {
+      fetchFn: mockFetch as unknown as typeof fetch,
+      retryDelayMs: 0,
+    });
+
+    await expect(promise).rejects.toThrow(CodeforcesUnavailableError);
+    await expect(promise).rejects.not.toThrow(CodeforcesUserNotFoundError);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
 });
+

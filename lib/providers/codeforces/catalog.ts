@@ -65,17 +65,136 @@ export function calculateGroup(index: string): string {
 }
 
 /**
+ * Check if incoming contest differs from existing row.
+ */
+export function isContestChanged(
+  incoming: NormalizedContest,
+  existing?: NormalizedContest | null
+): boolean {
+  if (!existing) return true;
+  if (incoming.name !== existing.name) return true;
+  if ((incoming.type ?? null) !== (existing.type ?? null)) return true;
+  if ((incoming.division ?? null) !== (existing.division ?? null)) return true;
+  if (incoming.phase !== existing.phase) return true;
+  const inTime = incoming.start_time ? new Date(incoming.start_time).getTime() : null;
+  const exTime = existing.start_time ? new Date(existing.start_time).getTime() : null;
+  if (inTime !== exTime) return true;
+  if ((incoming.duration_seconds ?? null) !== (existing.duration_seconds ?? null)) return true;
+  if (incoming.url !== existing.url) return true;
+  return false;
+}
+
+/**
+ * Check if incoming problem differs from existing row.
+ */
+export function isProblemChanged(
+  incoming: NormalizedProblem,
+  existing?: NormalizedProblem | null
+): boolean {
+  if (!existing) return true;
+  if (incoming.position !== existing.position) return true;
+  if (incoming.name !== existing.name) return true;
+  if ((incoming.rating ?? null) !== (existing.rating ?? null)) return true;
+  if (incoming.solved_count !== existing.solved_count) return true;
+  const inStart = incoming.contest_start ? new Date(incoming.contest_start).getTime() : null;
+  const exStart = existing.contest_start ? new Date(existing.contest_start).getTime() : null;
+  if (inStart !== exStart) return true;
+  if ((incoming.division ?? null) !== (existing.division ?? null)) return true;
+  if (incoming.url !== existing.url) return true;
+  const inTags = incoming.tags || [];
+  const exTags = existing.tags || [];
+  if (inTags.length !== exTags.length) return true;
+  for (let i = 0; i < inTags.length; i++) {
+    if (inTags[i] !== exTags[i]) return true;
+  }
+  return false;
+}
+
+/**
+ * Fetch all existing contests from database in parallel chunks.
+ */
+export async function fetchExistingContests(
+  supabase: SupabaseClient
+): Promise<Map<string, NormalizedContest>> {
+  const { count } = await supabase
+    .from("contests")
+    .select("*", { count: "exact", head: true });
+
+  const map = new Map<string, NormalizedContest>();
+  if (!count || count === 0) return map;
+
+  const CHUNK = 1000;
+  const queries = [];
+  for (let i = 0; i < count; i += CHUNK) {
+    queries.push(
+      supabase
+        .from("contests")
+        .select("id, platform, name, type, division, phase, start_time, duration_seconds, url, revision, updated_at")
+        .range(i, i + CHUNK - 1)
+    );
+  }
+
+  const results = await Promise.all(queries);
+  for (const res of results) {
+    if (res.data) {
+      for (const c of res.data) {
+        map.set(c.id, c as NormalizedContest);
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Fetch all existing problems from database in parallel chunks.
+ */
+export async function fetchExistingProblems(
+  supabase: SupabaseClient
+): Promise<Map<string, NormalizedProblem>> {
+  const { count } = await supabase
+    .from("problems")
+    .select("*", { count: "exact", head: true });
+
+  const map = new Map<string, NormalizedProblem>();
+  if (!count || count === 0) return map;
+
+  const CHUNK = 1000;
+  const queries = [];
+  for (let i = 0; i < count; i += CHUNK) {
+    queries.push(
+      supabase
+        .from("problems")
+        .select("id, platform, contest_id, problem_index, position, name, rating, tags, solved_count, contest_start, division, canonical_id, url, updated_at")
+        .range(i, i + CHUNK - 1)
+    );
+  }
+
+  const results = await Promise.all(queries);
+  for (const res of results) {
+    if (res.data) {
+      for (const p of res.data) {
+        map.set(p.id, p as NormalizedProblem);
+      }
+    }
+  }
+  return map;
+}
+
+/**
  * Sync contests and problems from Codeforces into Supabase.
  */
 export async function syncCatalog(
   supabase: SupabaseClient,
   fetchOptions?: CfFetchOptions
 ): Promise<{ contestsSynced: number; problemsSynced: number }> {
-  // 1. Fetch contest.list (gym=false)
-  const rawContests = await cfFetch<RawCfContest[]>(
-    "https://codeforces.com/api/contest.list?gym=false",
-    fetchOptions
-  );
+  // 1. Fetch contest.list (gym=false) and existing contests concurrently
+  const [rawContests, existingContests] = await Promise.all([
+    cfFetch<RawCfContest[]>(
+      "https://codeforces.com/api/contest.list?gym=false",
+      fetchOptions
+    ),
+    fetchExistingContests(supabase),
+  ]);
 
   const contestMap = new Map<number, NormalizedContest>();
   const contestsToUpsert: NormalizedContest[] = [];
@@ -99,14 +218,21 @@ export async function syncCatalog(
       updated_at: new Date().toISOString(),
     };
     contestMap.set(c.id, contest);
-    contestsToUpsert.push(contest);
+
+    const existing = existingContests.get(contest.id);
+    if (isContestChanged(contest, existing)) {
+      contestsToUpsert.push(contest);
+    }
   }
 
-  // 2. Fetch problemset.problems
-  const problemsetData = await cfFetch<RawCfProblemsetResponse>(
-    "https://codeforces.com/api/problemset.problems",
-    fetchOptions
-  );
+  // 2. Fetch problemset.problems and existing problems concurrently
+  const [problemsetData, existingProblems] = await Promise.all([
+    cfFetch<RawCfProblemsetResponse>(
+      "https://codeforces.com/api/problemset.problems",
+      fetchOptions
+    ),
+    fetchExistingProblems(supabase),
+  ]);
 
   const solvedMap = new Map<string, number>();
   for (const stat of problemsetData.problemStatistics) {
@@ -129,7 +255,10 @@ export async function syncCatalog(
     const position = calculatePosition(p.index);
     const solvedCount = solvedMap.get(problemKey) ?? 0;
 
-    problemsToUpsert.push({
+    const existing = existingProblems.get(id);
+    const canonicalId = existing ? existing.canonical_id : id;
+
+    const problemCandidate: NormalizedProblem = {
       id,
       platform: "codeforces",
       contest_id: contest.id,
@@ -141,13 +270,17 @@ export async function syncCatalog(
       solved_count: solvedCount,
       contest_start: contest.start_time,
       division: contest.division,
-      canonical_id: id, // Initial insert assigns canonical_id = id
+      canonical_id: canonicalId,
       url: `https://codeforces.com/contest/${p.contestId}/problem/${p.index}`,
       updated_at: new Date().toISOString(),
-    });
+    };
+
+    if (isProblemChanged(problemCandidate, existing)) {
+      problemsToUpsert.push(problemCandidate);
+    }
   }
 
-  // 3. Upsert contests in chunks of ~1000
+  // 3. Upsert changed contests in chunks of ~1000
   const CHUNK_SIZE = 1000;
   for (let i = 0; i < contestsToUpsert.length; i += CHUNK_SIZE) {
     const chunk = contestsToUpsert.slice(i, i + CHUNK_SIZE);
@@ -170,7 +303,7 @@ export async function syncCatalog(
     }
   }
 
-  // 4. Upsert problems in chunks of ~1000 without touching canonical_id
+  // 4. Upsert changed problems in chunks of ~1000, preserving canonical_id & setting updated_at
   for (let i = 0; i < problemsToUpsert.length; i += CHUNK_SIZE) {
     const chunk = problemsToUpsert.slice(i, i + CHUNK_SIZE);
     const { error } = await supabase.from("problems").upsert(
@@ -186,8 +319,9 @@ export async function syncCatalog(
         solved_count: p.solved_count,
         contest_start: p.contest_start,
         division: p.division,
-        canonical_id: p.id, // Ignored on conflict if not updated or preserved
+        canonical_id: p.canonical_id,
         url: p.url,
+        updated_at: p.updated_at,
       })),
       { onConflict: "id", ignoreDuplicates: false }
     );
@@ -207,15 +341,18 @@ export async function syncCatalog(
   await supabase.from("sync_state").upsert({
     key: "cf_catalog_last_run",
     value: {
-      contests: contestsToUpsert.length,
-      problems: problemsToUpsert.length,
+      contests: rawContests.length,
+      problems: problemsetData.problems.length,
+      contestsUpserted: contestsToUpsert.length,
+      problemsUpserted: problemsToUpsert.length,
       timestamp: now,
     },
     updated_at: now,
   });
 
   return {
-    contestsSynced: contestsToUpsert.length,
-    problemsSynced: problemsToUpsert.length,
+    contestsSynced: rawContests.length,
+    problemsSynced: problemsetData.problems.length,
   };
 }
+

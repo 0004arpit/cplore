@@ -103,3 +103,4 @@ grant select on public.contests, public.problems to anon, authenticated;
 create policy contests_read on public.contests for select to anon, authenticated using (true);
 create policy problems_read on public.problems for select to anon, authenticated using (true);
 -- handle_cache and sync_state: RLS on, NO policies, NO grants -> service_role only.
+

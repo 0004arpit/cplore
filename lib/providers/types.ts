@@ -119,3 +119,4 @@ export interface PlatformProvider {
   fetchUserRatingHistory(handle: string): Promise<UserRatingChange[]>;
   fetchUserSubmissions(handle: string, from?: number, count?: number): Promise<NormalizedSubmission[]>;
 }
+

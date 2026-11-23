@@ -27,3 +27,4 @@ describe("verifyBearer pure logic", () => {
     expect(verifyBearer(`Bearer ${secret}`, "")).toBe(false);
   });
 });
+

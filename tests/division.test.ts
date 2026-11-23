@@ -74,3 +74,4 @@ describe("parseDivision pure logic", () => {
     expect(parseDivision("Random Championship Round")).toBe("other");
   });
 });
+
