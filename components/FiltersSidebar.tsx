@@ -2,6 +2,7 @@ import React from "react";
 import { AnalyzerFilters } from "@/lib/analyzer/filter";
 import { ProblemStatus } from "@/lib/providers/codeforces/classify";
 import { DIVISION_ORDER } from "@/lib/providers/codeforces/division";
+import { BUILTIN_PRESETS, getPresetById, presetMatchesFilters } from "@/lib/analyzer/presets";
 
 interface FiltersSidebarProps {
   filters: AnalyzerFilters;
@@ -40,6 +41,16 @@ export function FiltersSidebar({
     onChange({ ...filters, tags: next.length > 0 ? next : undefined });
   };
 
+  const toggleExTag = (tag: string) => {
+    const current = filters.exTags ?? [];
+    const next = current.includes(tag)
+      ? current.filter((t) => t !== tag)
+      : [...current, tag];
+    onChange({ ...filters, exTags: next.length > 0 ? next : undefined });
+  };
+
+  const activePreset = BUILTIN_PRESETS.find((p) => presetMatchesFilters(p, filters));
+
   return (
     <aside className="w-full md:w-64 bg-[var(--surface)] border border-[var(--border)] rounded-lg p-5 flex flex-col gap-6 text-sm">
       <div className="flex items-center justify-between pb-3 border-b border-[var(--border)]">
@@ -52,6 +63,58 @@ export function FiltersSidebar({
         </button>
       </div>
 
+      {/* Filter Presets (Phase 4 Seam) */}
+      <div className="pb-4 border-b border-[var(--border)]">
+        <label className="block text-xs font-semibold text-[var(--muted)] uppercase tracking-wider mb-2">
+          Filter Preset
+        </label>
+        <div className="space-y-2">
+          <select
+            value={activePreset?.id || ""}
+            onChange={(e) => {
+              const p = getPresetById(e.target.value);
+              if (p) {
+                onChange({
+                  status: p.filters.status,
+                  divisions: p.filters.divisions,
+                  ratingMin: p.filters.ratingMin !== undefined ? p.filters.ratingMin : null,
+                  ratingMax: p.filters.ratingMax !== undefined ? p.filters.ratingMax : null,
+                  tags: p.filters.tags,
+                  tagMode: p.filters.tagMode,
+                  exTags: p.filters.exTags,
+                  from: p.filters.from ?? null,
+                  to: p.filters.to ?? null,
+                  hideSolved: p.filters.hideSolved ?? false,
+                });
+              }
+            }}
+            className="w-full bg-[var(--background)] border border-[var(--border)] rounded px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none"
+          >
+            <option value="">Custom / None</option>
+            {BUILTIN_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled
+            title="Sign in to save custom presets (coming in Phase 4)"
+            className="w-full px-2.5 py-1 text-xs rounded border border-[var(--border)] bg-[var(--background)] text-[var(--muted)] opacity-60 cursor-not-allowed flex items-center justify-center gap-1.5"
+          >
+            <span>Save Preset</span>
+            <span className="text-[10px] px-1 rounded bg-[var(--surface)] text-[var(--muted)] border border-[var(--border)]">
+              P4
+            </span>
+          </button>
+          <p className="text-[10px] text-[var(--muted)] leading-tight">
+            Sign in to save custom presets (coming in Phase 4)
+          </p>
+        </div>
+      </div>
+
       {/* Hide Solved */}
       <label className="flex items-center gap-2.5 cursor-pointer">
         <input
@@ -62,6 +125,44 @@ export function FiltersSidebar({
         />
         <span className="text-[var(--text)] font-medium">Hide Solved</span>
       </label>
+
+      {/* Date Range Filter */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <label className="text-xs font-semibold text-[var(--muted)] uppercase tracking-wider">
+            Date Range
+          </label>
+          {(filters.from || filters.to) && (
+            <button
+              type="button"
+              onClick={() => onChange({ ...filters, from: undefined, to: undefined })}
+              className="text-[11px] text-[var(--accent)] hover:underline"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[var(--muted)] w-8">From</span>
+            <input
+              type="date"
+              value={filters.from ?? ""}
+              onChange={(e) => onChange({ ...filters, from: e.target.value || undefined })}
+              className="w-full px-2 py-1 text-xs bg-[var(--background)] border border-[var(--border)] rounded text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[var(--muted)] w-8">To</span>
+            <input
+              type="date"
+              value={filters.to ?? ""}
+              onChange={(e) => onChange({ ...filters, to: e.target.value || undefined })}
+              className="w-full px-2 py-1 text-xs bg-[var(--background)] border border-[var(--border)] rounded text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+        </div>
+      </div>
 
       {/* Status Filter */}
       <div>
@@ -183,27 +284,97 @@ export function FiltersSidebar({
         </div>
       </div>
 
-      {/* Tags Filter (OR) */}
+      {/* Included Tags Filter */}
       {availableTags.length > 0 && (
         <div>
-          <label className="block text-xs font-semibold text-[var(--muted)] mb-2 uppercase tracking-wider">
-            Tags (OR)
-          </label>
-          <div className="max-h-40 overflow-y-auto flex flex-wrap gap-1 pr-1">
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-semibold text-[var(--muted)] uppercase tracking-wider">
+              Tags
+            </label>
+            {/* Tag Mode Toggle */}
+            <div className="flex items-center rounded border border-[var(--border)] overflow-hidden text-[10px]">
+              <button
+                type="button"
+                onClick={() => onChange({ ...filters, tagMode: "or" })}
+                className={`px-1.5 py-0.5 font-medium transition-colors ${
+                  (filters.tagMode ?? "or") === "or"
+                    ? "bg-[var(--accent)] text-white"
+                    : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                ANY (OR)
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange({ ...filters, tagMode: "and" })}
+                className={`px-1.5 py-0.5 font-medium transition-colors ${
+                  filters.tagMode === "and"
+                    ? "bg-[var(--accent)] text-white"
+                    : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--text)]"
+                }`}
+              >
+                ALL (AND)
+              </button>
+            </div>
+          </div>
+          <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1 pr-1">
             {availableTags.map((tag) => {
               const isSelected = filters.tags?.includes(tag);
+              const isExcluded = filters.exTags?.includes(tag);
               return (
                 <button
                   key={tag}
                   type="button"
+                  disabled={isExcluded}
                   onClick={() => toggleTag(tag)}
                   className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
                     isSelected
                       ? "bg-[var(--accent)] text-white border-transparent"
+                      : isExcluded
+                      ? "opacity-30 cursor-not-allowed bg-[var(--background)] text-[var(--muted)] border-[var(--border)]"
                       : "bg-[var(--background)] text-[var(--muted)] border-[var(--border)] hover:text-[var(--text)]"
                   }`}
                 >
                   {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Excluded Tags Filter */}
+      {availableTags.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-semibold text-[var(--muted)] uppercase tracking-wider">
+              Excluded Tags (NOT)
+            </label>
+            {filters.exTags && filters.exTags.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onChange({ ...filters, exTags: undefined })}
+                className="text-[11px] text-[var(--accent)] hover:underline"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="max-h-28 overflow-y-auto flex flex-wrap gap-1 pr-1">
+            {availableTags.map((tag) => {
+              const isExcluded = filters.exTags?.includes(tag);
+              return (
+                <button
+                  key={`ex-${tag}`}
+                  type="button"
+                  onClick={() => toggleExTag(tag)}
+                  className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
+                    isExcluded
+                      ? "bg-[var(--status-red)] text-white border-transparent"
+                      : "bg-[var(--background)] text-[var(--muted)] border-[var(--border)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  ✕ {tag}
                 </button>
               );
             })}

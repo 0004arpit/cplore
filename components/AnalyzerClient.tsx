@@ -6,6 +6,19 @@ import { Header } from "@/components/Header";
 import { FiltersSidebar } from "@/components/FiltersSidebar";
 import { ContestRowView } from "@/components/ContestRowView";
 import { ProblemsView } from "@/components/ProblemsView";
+import dynamic from "next/dynamic";
+import { MostFailedView } from "@/components/MostFailedView";
+
+const AnalyticsView = dynamic(
+  () => import("@/components/AnalyticsView").then((mod) => mod.AnalyticsView),
+  {
+    loading: () => (
+      <div className="p-8 text-center text-xs text-[var(--muted)] bg-[var(--surface)] border border-[var(--border)] rounded-lg animate-pulse">
+        Loading analytics charts...
+      </div>
+    ),
+  }
+);
 import { AnalyzerResponse, ProblemStatus } from "@/lib/providers/codeforces/classify";
 import {
   CompactAnalyzerPayload,
@@ -22,9 +35,15 @@ import {
   UnsolvedMode,
 } from "@/lib/analyzer/contest-boxes";
 import { parseUrlState, serializeUrlState, AnalyzerUrlState } from "@/lib/analyzer/url-state";
-import { flattenAndFilterProblems, AnalyzerFilters } from "@/lib/analyzer/filter";
+import { flattenAndFilterProblems, AnalyzerFilters, isCompactProblemMatching } from "@/lib/analyzer/filter";
 import { sortProblems, ProblemSortField } from "@/lib/analyzer/sort";
 import { paginateItems } from "@/lib/analyzer/paginate";
+import { getMostFailedProblems, paginateMostFailed } from "@/lib/analyzer/most-failed";
+import {
+  serializeProblemsToCsv,
+  serializeProblemsToJson,
+  downloadFile,
+} from "@/lib/analyzer/export";
 
 interface AnalyzerClientProps {
   initialCompact?: CompactAnalyzerPayload;
@@ -46,39 +65,6 @@ function Phase2StreamReceiver({
     onResolve(result);
   }, [result, onResolve]);
   return null;
-}
-
-const STATUS_NUM_TO_STR: Record<0 | 1 | 2 | 3, ProblemStatus> = {
-  0: "never",
-  1: "attempted",
-  2: "upsolved",
-  3: "solved_in_contest",
-};
-
-function isCompactProblemMatching(
-  p: CompactProblem,
-  filters: AnalyzerFilters,
-  tagDict: string[]
-): boolean {
-  if (filters.status && filters.status.length > 0) {
-    const sStr = STATUS_NUM_TO_STR[p.s];
-    if (!filters.status.includes(sStr)) return false;
-  }
-  if (filters.ratingMin !== null && filters.ratingMin !== undefined) {
-    if (p.r === null || p.r < filters.ratingMin) return false;
-  }
-  if (filters.ratingMax !== null && filters.ratingMax !== undefined) {
-    if (p.r === null || p.r > filters.ratingMax) return false;
-  }
-  if (filters.tags && filters.tags.length > 0) {
-    const pTags = (p.tags || []).map((idx) => tagDict[idx]);
-    const hasTag = filters.tags.some((t) => pTags.includes(t));
-    if (!hasTag) return false;
-  }
-  if (filters.hideSolved) {
-    if (p.s === 3 || p.s === 2) return false;
-  }
-  return true;
 }
 
 export function AnalyzerClient({
@@ -186,6 +172,10 @@ export function AnalyzerClient({
       ratingMin: urlState.rmin,
       ratingMax: urlState.rmax,
       tags: urlState.tags.length > 0 ? urlState.tags : undefined,
+      tagMode: urlState.tagMode,
+      exTags: urlState.exTags && urlState.exTags.length > 0 ? urlState.exTags : undefined,
+      from: urlState.from,
+      to: urlState.to,
       hideSolved: urlState.hide,
     };
   }, [urlState]);
@@ -195,6 +185,7 @@ export function AnalyzerClient({
       filters.ratingMin !== null && filters.ratingMin !== undefined ||
       filters.ratingMax !== null && filters.ratingMax !== undefined ||
       filters.tags?.length ||
+      filters.exTags?.length ||
       filters.hideSolved
   );
 
@@ -208,6 +199,12 @@ export function AnalyzerClient({
       const filtered = compact.contests.filter((c) => {
         if (filters.divisions && filters.divisions.length > 0) {
           if (!c.div || !filters.divisions.includes(c.div)) return false;
+        }
+        if (filters.from || filters.to) {
+          if (!c.date) return false;
+          const cDate = c.date.slice(0, 10);
+          if (filters.from && cDate < filters.from) return false;
+          if (filters.to && cDate > filters.to) return false;
         }
         if (hasProblemFilters) {
           return c.problems.some(isProblemMatching);
@@ -264,6 +261,48 @@ export function AnalyzerClient({
     return paginateItems(processedData.problems, urlState.page, 20);
   }, [processedData.problems, urlState.page]);
 
+  // Extract all problems with contest context
+  const allProblems = useMemo(() => {
+    return flattenAndFilterProblems(data.contests, {});
+  }, [data.contests]);
+
+  // Filtered problems for export
+  const filteredProblemsToExport = useMemo(() => {
+    return flattenAndFilterProblems(data.contests, filters);
+  }, [data.contests, filters]);
+
+  const handleExportCsv = () => {
+    const csvContent = serializeProblemsToCsv(filteredProblemsToExport);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    downloadFile(csvContent, `cplore-${handle}-problems-${dateStr}.csv`, "text/csv;charset=utf-8;");
+  };
+
+  const handleExportJson = () => {
+    const meta = {
+      handle,
+      exportedAt: new Date().toISOString(),
+      totalCount: filteredProblemsToExport.length,
+      filters: filters as Record<string, unknown>,
+    };
+    const jsonContent = serializeProblemsToJson(filteredProblemsToExport, meta);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    downloadFile(jsonContent, `cplore-${handle}-problems-${dateStr}.json`, "application/json");
+  };
+
+  const mostFailedData = useMemo(() => {
+    if (urlState.view !== "failed") return [];
+    return getMostFailedProblems(
+      data.contests,
+      filters,
+      urlState.unsolved === "attempted_only"
+    );
+  }, [data.contests, filters, urlState.unsolved, urlState.view]);
+
+  const paginatedMostFailed = useMemo(() => {
+    if (urlState.view !== "failed") return null;
+    return paginateMostFailed(mostFailedData, urlState.page, 20);
+  }, [mostFailedData, urlState.page, urlState.view]);
+
   const paginated = urlState.view === "contest" ? paginatedContests : paginatedProblems;
 
   return (
@@ -312,6 +351,10 @@ export function AnalyzerClient({
                   rmin: nextFilters.ratingMin ?? null,
                   rmax: nextFilters.ratingMax ?? null,
                   tags: nextFilters.tags ?? [],
+                  tagMode: nextFilters.tagMode ?? "or",
+                  exTags: nextFilters.exTags ?? [],
+                  from: nextFilters.from ?? null,
+                  to: nextFilters.to ?? null,
                   hide: Boolean(nextFilters.hideSolved),
                   page: 1, // Reset page after filtering
                 });
@@ -324,6 +367,10 @@ export function AnalyzerClient({
                   rmin: null,
                   rmax: null,
                   tags: [],
+                  tagMode: "or",
+                  exTags: [],
+                  from: null,
+                  to: null,
                   hide: false,
                   page: 1,
                 });
@@ -355,54 +402,117 @@ export function AnalyzerClient({
                   >
                     All Problems
                   </button>
+                  <button
+                    onClick={() => updateState({ ...urlState, view: "failed", page: 1, sort: "failed", dir: "desc" })}
+                    className={`px-3 py-1.5 rounded-md font-medium text-xs transition-colors ${
+                      urlState.view === "failed"
+                        ? "bg-[var(--accent)] text-white"
+                        : "text-[var(--muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    Most Failed
+                  </button>
+                  <button
+                    onClick={() => updateState({ ...urlState, view: "analytics", page: 1 })}
+                    className={`px-3 py-1.5 rounded-md font-medium text-xs transition-colors ${
+                      urlState.view === "analytics"
+                        ? "bg-[var(--accent)] text-white"
+                        : "text-[var(--muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    Analytics
+                  </button>
                 </div>
 
                 {/* Flat view sorting controls (only shown when view === problems; contest view has its own toolbar) */}
-                {urlState.view === "problems" && (
-                  <div className="flex items-center gap-3">
-                    <label className="text-xs text-[var(--muted)] font-medium">Sort by:</label>
-                    <select
-                      value={urlState.sort}
-                      onChange={(e) => updateState({ ...urlState, sort: e.target.value, page: 1 })}
-                      className="bg-[var(--background)] border border-[var(--border)] rounded px-2.5 py-1 text-xs text-[var(--text)] focus:outline-none"
-                    >
-                      <option value="rating">Problem Rating</option>
-                      <option value="date">Contest Date</option>
-                      <option value="failed">Failed Submissions</option>
-                      <option value="solvedBy">Solved By (Global)</option>
-                      <option value="division">Division</option>
-                      <option value="index">Problem Index</option>
-                      <option
-                        value="ratingChange"
-                        disabled={phase2Status === "pending" || phase2Status === "failed"}
+                <div className="flex items-center gap-3">
+                  {urlState.view === "problems" && (
+                    <div className="flex items-center gap-3">
+                      <label className="text-xs text-[var(--muted)] font-medium">Sort by:</label>
+                      <select
+                        value={urlState.sort}
+                        onChange={(e) => updateState({ ...urlState, sort: e.target.value, page: 1 })}
+                        className="bg-[var(--background)] border border-[var(--border)] rounded px-2.5 py-1 text-xs text-[var(--text)] focus:outline-none"
                       >
-                        {phase2Status === "pending"
-                          ? "Contest Rating Change (loading...)"
-                          : phase2Status === "failed"
-                          ? "Contest Rating Change (unavailable)"
-                          : "Contest Rating Change"}
-                      </option>
-                    </select>
+                        <option value="rating">Problem Rating</option>
+                        <option value="date">Contest Date</option>
+                        <option value="failed">Failed Submissions</option>
+                        <option value="solvedBy">Solved By (Global)</option>
+                        <option value="division">Division</option>
+                        <option value="index">Problem Index</option>
+                        <option
+                          value="ratingChange"
+                          disabled={phase2Status === "pending" || phase2Status === "failed"}
+                        >
+                          {phase2Status === "pending"
+                            ? "Contest Rating Change (loading...)"
+                            : phase2Status === "failed"
+                            ? "Contest Rating Change (unavailable)"
+                            : "Contest Rating Change"}
+                        </option>
+                      </select>
 
+                      <button
+                        onClick={() =>
+                          updateState({
+                            ...urlState,
+                            dir: urlState.dir === "asc" ? "desc" : "asc",
+                            page: 1,
+                          })
+                        }
+                        className="p-1 rounded bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text)]"
+                        title={urlState.dir === "asc" ? "Ascending" : "Descending"}
+                      >
+                        {urlState.dir === "asc" ? "▲" : "▼"}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Export Buttons */}
+                  <div className="flex items-center gap-2">
                     <button
-                      onClick={() =>
-                        updateState({
-                          ...urlState,
-                          dir: urlState.dir === "asc" ? "desc" : "asc",
-                          page: 1,
-                        })
-                      }
-                      className="p-1 rounded bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text)]"
-                      title={urlState.dir === "asc" ? "Ascending" : "Descending"}
+                      onClick={handleExportCsv}
+                      className="px-2.5 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text)] hover:border-[var(--accent)] transition-colors flex items-center gap-1.5"
+                      title="Export filtered problems to CSV"
                     >
-                      {urlState.dir === "asc" ? "▲" : "▼"}
+                      <span>Export CSV</span>
+                    </button>
+                    <button
+                      onClick={handleExportJson}
+                      className="px-2.5 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--text)] hover:border-[var(--accent)] transition-colors flex items-center gap-1.5"
+                      title="Export filtered problems to JSON"
+                    >
+                      <span>Export JSON</span>
                     </button>
                   </div>
-                )}
+                </div>
               </div>
 
               {/* View Rendering */}
-              {paginated.totalCount === 0 ? (
+              {urlState.view === "analytics" ? (
+                <AnalyticsView
+                  contests={data.contests}
+                  allProblems={allProblems}
+                  ratingHistory={compact.ratingHistory}
+                  activity={compact.activity}
+                  verdictCounts={compact.verdictCounts}
+                  phase2Status={phase2Status}
+                  onRetryPhase2={handleRetryPhase2}
+                />
+              ) : urlState.view === "failed" && paginatedMostFailed ? (
+                <MostFailedView
+                  paged={paginatedMostFailed}
+                  unresolvedOnly={urlState.unsolved === "attempted_only"}
+                  onToggleUnresolvedOnly={(val) => {
+                    updateState({
+                      ...urlState,
+                      unsolved: val ? "attempted_only" : "both",
+                      page: 1,
+                    });
+                  }}
+                  onPageChange={(p) => updateState({ ...urlState, page: p })}
+                />
+              ) : paginated.totalCount === 0 ? (
                 <div className="p-8 text-center bg-[var(--surface)] border border-[var(--border)] rounded-lg text-sm text-[var(--muted)]">
                   No items match the active filters.
                 </div>
@@ -426,8 +536,8 @@ export function AnalyzerClient({
                 <ProblemsView problems={paginatedProblems.items} />
               )}
 
-              {/* Pagination Controls (20 per page) */}
-              {paginated.totalPages > 1 && (
+              {/* Pagination Controls (20 per page) - for contest and problems views */}
+              {urlState.view !== "failed" && urlState.view !== "analytics" && paginated.totalPages > 1 && (
                 <div className="flex items-center justify-between p-4 bg-[var(--surface)] border border-[var(--border)] rounded-lg text-sm mt-4">
                   <span className="text-xs text-[var(--muted)]">
                     Showing {(paginated.currentPage - 1) * 20 + 1}–

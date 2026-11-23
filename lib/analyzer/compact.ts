@@ -27,6 +27,14 @@ export interface CompactContest {
   problems: CompactProblem[]; // Only existing problems in contest order
 }
 
+export interface CompactRatingPoint {
+  cId: number;       // Contest ID e.g. 1900
+  name: string;      // Contest name
+  time: number;      // ratingUpdateTimeSeconds
+  oldR: number;      // oldRating
+  newR: number;      // newRating
+}
+
 export interface CompactAnalyzerPayload {
   handle: string;
   displayHandle: string;
@@ -39,6 +47,9 @@ export interface CompactAnalyzerPayload {
   tagDict: string[];
   contests: CompactContest[];
   phase2Status?: "warm" | "pending" | "loaded" | "failed";
+  ratingHistory?: CompactRatingPoint[];
+  activity?: Record<string, number>;    // YYYY-MM-DD (UTC) -> activity count
+  verdictCounts?: Record<string, number>; // Aggregated verdict breakdown
 }
 
 export interface Phase2Profile {
@@ -51,6 +62,7 @@ export interface Phase2Profile {
 export interface Phase2Payload {
   profile: Phase2Profile;
   ratingChanges: Record<string, number>; // contestId e.g. "cf:1900" -> delta
+  ratingHistory?: CompactRatingPoint[];
 }
 
 export type Phase2Result =
@@ -79,6 +91,7 @@ export function mergePhase2IntoCompact(
     maxRating: phase2.profile.maxRating !== undefined ? phase2.profile.maxRating : compact.maxRating,
     rank: phase2.profile.rank !== undefined ? phase2.profile.rank : compact.rank,
     maxRank: phase2.profile.maxRank !== undefined ? phase2.profile.maxRank : compact.maxRank,
+    ratingHistory: phase2.ratingHistory !== undefined ? phase2.ratingHistory : compact.ratingHistory,
     phase2Status: "loaded",
     contests: compact.contests.map((c) => {
       const delta = ratingChanges[c.id];

@@ -2,8 +2,10 @@ import { ProblemStatus } from "../providers/codeforces/classify";
 import { ContestSortField, ProblemSortField, SortDirection } from "./sort";
 import { UnsolvedMode } from "./contest-boxes";
 
+export type AnalyzerView = "contest" | "problems" | "failed" | "analytics";
+
 export interface AnalyzerUrlState {
-  view: "contest" | "problems";
+  view: AnalyzerView;
   sort: string;
   dir: SortDirection;
   status: ProblemStatus[];
@@ -11,6 +13,10 @@ export interface AnalyzerUrlState {
   rmin: number | null;
   rmax: number | null;
   tags: string[];
+  tagMode?: "or" | "and";
+  exTags?: string[];
+  from?: string | null;
+  to?: string | null;
   hide: boolean;
   page: number;
   unsolved: UnsolvedMode;
@@ -25,6 +31,10 @@ export const DEFAULT_URL_STATE: AnalyzerUrlState = {
   rmin: null,
   rmax: null,
   tags: [],
+  tagMode: "or",
+  exTags: [],
+  from: null,
+  to: null,
   hide: false,
   page: 1,
   unsolved: "both",
@@ -36,9 +46,11 @@ export const DEFAULT_URL_STATE: AnalyzerUrlState = {
  */
 export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
   const viewParam = searchParams.get("view");
-  const view: "contest" | "problems" = viewParam === "problems" ? "problems" : "contest";
+  const validViews: AnalyzerView[] = ["contest", "problems", "failed", "analytics"];
+  const view: AnalyzerView = validViews.includes(viewParam as AnalyzerView) ? (viewParam as AnalyzerView) : "contest";
 
-  const sort = searchParams.get("sort") || (view === "contest" ? "date" : "rating");
+  const defaultSort = view === "contest" ? "date" : view === "failed" ? "failed" : "rating";
+  const sort = searchParams.get("sort") || defaultSort;
   const dirParam = searchParams.get("dir");
   const dir: SortDirection = dirParam === "asc" ? "asc" : "desc";
 
@@ -60,6 +72,19 @@ export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
   const tagsParam = searchParams.get("tags");
   const tags = tagsParam ? tagsParam.split(",").filter(Boolean) : [];
 
+  const tagModeParam = searchParams.get("tagMode");
+  const tagMode: "or" | "and" = tagModeParam === "and" ? "and" : "or";
+
+  const exTagsParam = searchParams.get("exTags");
+  const exTags = exTagsParam ? exTagsParam.split(",").filter(Boolean) : [];
+
+  const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+  const fromParam = searchParams.get("from");
+  const from = fromParam && dateRegex.test(fromParam) ? fromParam : null;
+
+  const toParam = searchParams.get("to");
+  const to = toParam && dateRegex.test(toParam) ? toParam : null;
+
   const hide = searchParams.get("hide") === "1" || searchParams.get("hide") === "true";
 
   const pageParam = searchParams.get("page");
@@ -79,6 +104,10 @@ export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
     rmin,
     rmax,
     tags,
+    tagMode,
+    exTags,
+    from,
+    to,
     hide,
     page,
     unsolved,
@@ -100,6 +129,10 @@ export function serializeUrlState(state: AnalyzerUrlState): string {
   if (state.rmin !== null) params.set("rmin", state.rmin.toString());
   if (state.rmax !== null) params.set("rmax", state.rmax.toString());
   if (state.tags.length > 0) params.set("tags", state.tags.join(","));
+  if (state.tagMode === "and") params.set("tagMode", "and");
+  if (state.exTags && state.exTags.length > 0) params.set("exTags", state.exTags.join(","));
+  if (state.from) params.set("from", state.from);
+  if (state.to) params.set("to", state.to);
   if (state.hide) params.set("hide", "1");
   if (state.page > 1) params.set("page", state.page.toString());
   if (state.unsolved && state.unsolved !== "both") params.set("unsolved", state.unsolved);

@@ -33,7 +33,21 @@ import {
   toCompactPayload,
   CompactAnalyzerPayload,
   Phase2Payload,
+  CompactRatingPoint,
 } from "@/lib/analyzer/compact";
+
+function formatCompactRatingHistory(
+  history: UserRatingChange[] | null | undefined
+): CompactRatingPoint[] | undefined {
+  if (!history || !Array.isArray(history) || history.length === 0) return undefined;
+  return history.map((r) => ({
+    cId: r.contestId,
+    name: r.contestName,
+    time: r.ratingUpdateTimeSeconds,
+    oldR: r.oldRating,
+    newR: r.newRating,
+  }));
+}
 
 let catalogCache: {
   contests: NormalizedContest[];
@@ -318,6 +332,9 @@ export async function fetchAnalyzerPhase1(
         clearTimeout(deadlineTimeout);
         const compact = toCompactPayload(lruHit, fetchedAt);
         compact.phase2Status = "warm";
+        if (cachedRow.rating_history) {
+          compact.ratingHistory = formatCompactRatingHistory(cachedRow.rating_history as UserRatingChange[]);
+        }
         return { success: true, isFresh: true, data: lruHit, compact };
       }
 
@@ -349,6 +366,9 @@ export async function fetchAnalyzerPhase1(
       clearTimeout(deadlineTimeout);
       const compact = toCompactPayload(response, fetchedAt);
       compact.phase2Status = "warm";
+      if (cachedRow.rating_history) {
+        compact.ratingHistory = formatCompactRatingHistory(cachedRow.rating_history as UserRatingChange[]);
+      }
       return { success: true, isFresh: true, data: response, compact };
     }
 
@@ -511,6 +531,23 @@ export async function fetchAnalyzerPhase1(
 
     const compact = toCompactPayload(phase1Response, now);
     compact.phase2Status = "pending";
+
+    // Populate activity heatmap dates and verdict breakdown from submissions
+    if (newSubmissions.length > 0) {
+      const activity: Record<string, number> = {};
+      const verdictCounts: Record<string, number> = {};
+      for (const s of newSubmissions) {
+        if (s.creationTimeSeconds) {
+          const d = new Date(s.creationTimeSeconds * 1000).toISOString().slice(0, 10);
+          activity[d] = (activity[d] || 0) + 1;
+        }
+        if (s.verdict) {
+          verdictCounts[s.verdict] = (verdictCounts[s.verdict] || 0) + 1;
+        }
+      }
+      compact.activity = activity;
+      compact.verdictCounts = verdictCounts;
+    }
     const classifyCompactMs = Math.round(performance.now() - tClassifyStart);
 
     console.log(`[STAGE_METRICS]`, JSON.stringify({
@@ -605,6 +642,7 @@ export async function fetchAnalyzerPhase2(
               maxRank: row.profile.maxRank ?? null,
             },
             ratingChanges,
+            ratingHistory: formatCompactRatingHistory(row.rating_history as UserRatingChange[]),
           },
         };
       }
@@ -712,6 +750,7 @@ export async function fetchAnalyzerPhase2(
       data: {
         profile,
         ratingChanges,
+        ratingHistory: formatCompactRatingHistory(ratingHistory),
       },
     };
   } catch (err: unknown) {
