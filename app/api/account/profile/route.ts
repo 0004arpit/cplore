@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { isSheetsEnabled } from "@/lib/flags";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { profileUpdateSchema } from "@/lib/account/schemas";
+import { internalErrorResponse } from "@/lib/security";
 
 export async function GET() {
   try {
@@ -26,32 +28,23 @@ export async function GET() {
 
     if (error) {
       console.error("Fetch profile error:", error);
-      return NextResponse.json(
-        { error: "Failed to fetch profile" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({
       profile,
       linkedHandle: handleRow?.display_handle || handleRow?.handle || null,
+      sheetsEnabled: isSheetsEnabled(),
     });
   } catch (err) {
     console.error("Profile GET route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -81,18 +74,12 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("Update profile error:", error);
-      return NextResponse.json(
-        { error: "Failed to update profile" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ success: true, profile: data });
   } catch (err) {
     console.error("Profile POST route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

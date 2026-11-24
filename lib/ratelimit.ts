@@ -14,6 +14,41 @@ const inMemoryUncachedMap = new Map<string, number[]>();
 let inMemoryThrottleLockUntil = 0;
 
 /**
+ * Hardened client IP extraction for rate limiting and B1.
+ * Platform gating: edge headers like `x-vercel-forwarded-for` and `x-real-ip`
+ * are only trusted when running in a trusted edge environment (`process.env.VERCEL`).
+ * Arbitrary headers like `x-vercel-ip` or `cf-connecting-ip` are ignored to prevent
+ * header spoofing by untrusted clients.
+ * Rightmost IP in `x-forwarded-for` is used as closest hop fallback.
+ */
+export function getClientIp(headers: Headers): string {
+  const isVercel = Boolean(process.env.VERCEL);
+
+  if (isVercel) {
+    const vercelFwd = headers.get("x-vercel-forwarded-for")?.trim();
+    if (vercelFwd) {
+      const ips = vercelFwd.split(",").map((s) => s.trim()).filter(Boolean);
+      if (ips.length > 0) return ips[ips.length - 1];
+    }
+    const realIp = headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
+  }
+
+  const xff = headers.get("x-forwarded-for");
+  if (xff) {
+    const ips = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ips.length > 0) {
+      return ips[ips.length - 1]; // Rightmost proxy hop
+    }
+  }
+
+  return "127.0.0.1";
+}
+
+/**
  * Pure helper to compute environment-based Redis key prefix.
  */
 export function getPrefix(env?: string): string {
@@ -141,6 +176,38 @@ export async function checkRateLimit(
   });
 
   const result = await ratelimiter.limit(ip);
+  return {
+    success: result.success,
+    limit: result.limit,
+    remaining: result.remaining,
+    reset: Math.max(0, Math.ceil((result.reset - Date.now()) / 1000)),
+  };
+}
+
+/**
+ * Generic rate limiter for authenticated routes and user actions (B4).
+ * Dev/fallback uses in-memory sliding window; production uses Upstash sliding window.
+ */
+export async function checkIdentifierRateLimit(
+  identifier: string,
+  limit: number,
+  windowSeconds = 60
+): Promise<RateLimitResult> {
+  const redis = getRedisClient();
+  const prefix = getPrefix();
+  const windowMs = windowSeconds * 1000;
+
+  if (!redis) {
+    return checkInMemoryRateLimit(identifier, limit, windowMs, inMemoryCacheMap);
+  }
+
+  const ratelimiter = new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
+    prefix: `${prefix}ratelimit:auth`,
+  });
+
+  const result = await ratelimiter.limit(identifier);
   return {
     success: result.success,
     limit: result.limit,

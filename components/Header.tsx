@@ -26,6 +26,7 @@ interface HeaderProps {
   onRetryPhase2?: () => void;
   isCold?: boolean;
   currentUser?: HeaderUser | null;
+  showSheets?: boolean;
 }
 
 export function Header({
@@ -37,11 +38,33 @@ export function Header({
   onRetryPhase2,
   isCold,
   currentUser,
+  showSheets,
 }: HeaderProps) {
   const router = useRouter();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchVal, setSearchVal] = useState("");
   const [user, setUser] = useState<HeaderUser | null>(currentUser ?? null);
+  const [sheetsEnabled, setSheetsEnabled] = useState(
+    showSheets ?? (process.env.NEXT_PUBLIC_FEATURE_SHEETS === "true")
+  );
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const err = params.get("error");
+      if (err) {
+        const errorMessages: Record<string, string> = {
+          access_denied: "Google sign-in was cancelled or access was denied. If testing, please ensure your email is added to the Google OAuth consent test users.",
+          auth_exchange_failed: "Could not complete sign-in. Your session code may have expired. Please try again.",
+          missing_code: "Sign-in could not be completed because no authorization code was received.",
+          auth_error: "Authentication service error. Please try again shortly.",
+          auth_callback_error: "An unexpected error occurred during sign-in. Please try again.",
+        };
+        setAuthError(errorMessages[err] || `Authentication error (${err}). Please try again.`);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (currentUser !== undefined) {
@@ -53,6 +76,9 @@ export function Header({
         const res = await fetch("/api/account/profile");
         if (res.ok) {
           const data = await res.json();
+          if (data?.sheetsEnabled !== undefined) {
+            setSheetsEnabled(data.sheetsEnabled);
+          }
           if (data?.profile) {
             setUser({
               id: data.profile.id,
@@ -99,7 +125,23 @@ export function Header({
   );
 
   return (
-    <header className="w-full bg-[var(--surface)] border-b border-[var(--border)] py-4 px-6 shadow-sm">
+    <>
+      {authError && (
+        <div className="w-full bg-red-500/10 border-b border-red-500/30 px-6 py-2.5 text-xs text-red-600 dark:text-red-400 flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <span>⚠️</span>
+            <span>{authError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setAuthError(null)}
+            className="text-xs text-[var(--muted)] hover:text-[var(--text)] ml-4 font-bold cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+      <header className="w-full bg-[var(--surface)] border-b border-[var(--border)] py-4 px-6 shadow-sm">
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
         {/* Brand and Current Handle */}
         <div className="flex items-center gap-3">
@@ -115,6 +157,14 @@ export function Header({
           >
             Calendar
           </a>
+          {sheetsEnabled && (
+            <a
+              href="/sheets"
+              className="text-xs font-semibold px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+            >
+              Sheets
+            </a>
+          )}
           <span className="text-[var(--muted)]">/</span>
           <div className="flex items-baseline gap-2">
             <h1 className="text-2xl font-bold text-[var(--text)]">
@@ -241,5 +291,6 @@ export function Header({
         </div>
       </div>
     </header>
+    </>
   );
 }

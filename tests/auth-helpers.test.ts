@@ -3,6 +3,7 @@ import {
   sanitizeNextRedirect,
   isRecentSignIn,
   isSameOrigin,
+  verifyCsrfOrigin,
 } from "../lib/auth/helpers";
 
 describe("sanitizeNextRedirect (Open-Redirect Prevention)", () => {
@@ -115,5 +116,91 @@ describe("isSameOrigin (CSRF Origin Validation )", () => {
     expect(isSameOrigin(null, expected)).toBe(false);
     expect(isSameOrigin(undefined, expected)).toBe(false);
     expect(isSameOrigin("malformed-url", expected)).toBe(false);
+  });
+});
+
+describe("verifyCsrfOrigin (Fail-Closed CSRF Validation )", () => {
+  it("rejects request when Sec-Fetch-Site is cross-site even with matching origin", async () => {
+    const req = new Request("http://localhost:3000/api/handle/unlink", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        "sec-fetch-site": "cross-site",
+      },
+    });
+    const res = verifyCsrfOrigin(req);
+    expect(res).not.toBeNull();
+    expect(res?.status).toBe(403);
+    const body = await res?.json();
+    expect(body.error).toBe("Invalid origin");
+  });
+
+  it("rejects request when Origin header is missing", async () => {
+    const req = new Request("http://localhost:3000/api/handle/unlink", {
+      method: "POST",
+    });
+    const res = verifyCsrfOrigin(req);
+    expect(res).not.toBeNull();
+    expect(res?.status).toBe(403);
+    const body = await res?.json();
+    expect(body.error).toBe("Invalid origin");
+  });
+
+  it("rejects request when Origin header is empty", async () => {
+    const req = new Request("http://localhost:3000/api/handle/unlink", {
+      method: "POST",
+      headers: {
+        origin: "",
+      },
+    });
+    const res = verifyCsrfOrigin(req);
+    expect(res).not.toBeNull();
+    expect(res?.status).toBe(403);
+    const body = await res?.json();
+    expect(body.error).toBe("Invalid origin");
+  });
+
+  it("rejects request when Origin header does not match request url origin", async () => {
+    const req = new Request("http://localhost:3000/api/handle/unlink", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.com",
+      },
+    });
+    const res = verifyCsrfOrigin(req);
+    expect(res).not.toBeNull();
+    expect(res?.status).toBe(403);
+    const body = await res?.json();
+    expect(body.error).toBe("Invalid origin");
+  });
+
+  it("allows request when Origin matches request url origin", () => {
+    const req = new Request("http://localhost:3000/api/handle/unlink", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        "sec-fetch-site": "same-origin",
+      },
+    });
+    const res = verifyCsrfOrigin(req);
+    expect(res).toBeNull();
+  });
+
+  it("allows request when Origin matches NEXT_PUBLIC_SITE_URL fallback behind proxies", () => {
+    const originalSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+    try {
+      process.env.NEXT_PUBLIC_SITE_URL = "https://cplore.vercel.app";
+      // Request arrived at internal loopback address behind proxy
+      const req = new Request("http://127.0.0.1:3000/api/handle/unlink", {
+        method: "POST",
+        headers: {
+          origin: "https://cplore.vercel.app",
+        },
+      });
+      const res = verifyCsrfOrigin(req);
+      expect(res).toBeNull();
+    } finally {
+      process.env.NEXT_PUBLIC_SITE_URL = originalSiteUrl;
+    }
   });
 });

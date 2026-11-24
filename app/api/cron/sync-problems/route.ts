@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
   } catch (err: unknown) {
     console.error("Nightly sync error:", err instanceof Error ? err.message : err);
     return NextResponse.json(
-      { error: "internal_error", message: err instanceof Error ? err.message : "Error running problem sync" },
+      { error: "internal_error", message: "An unexpected error occurred." },
       { status: 500 }
     );
   }

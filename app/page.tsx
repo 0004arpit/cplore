@@ -12,10 +12,26 @@ export default function HomePage() {
     displayName?: string;
     linkedHandle?: string | null;
   } | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const err = params.get("error");
+      if (err) {
+        const errorMessages: Record<string, string> = {
+          access_denied: "Google sign-in was cancelled or access was denied. If testing, please ensure your email is added to the Google OAuth consent test users.",
+          auth_exchange_failed: "Could not complete sign-in. Your session code may have expired. Please try again.",
+          missing_code: "Sign-in could not be completed because no authorization code was received.",
+          auth_error: "Authentication service error. Please try again shortly.",
+          auth_callback_error: "An unexpected error occurred during sign-in. Please try again.",
+        };
+        setAuthError(errorMessages[err] || `Authentication error (${err}). Please try again.`);
+      }
+    }
+
     fetch("/api/account/profile")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -105,6 +121,33 @@ export default function HomePage() {
           <ThemeToggle />
         </div>
       </div>
+
+      {authError && (
+        <div className="w-full max-w-2xl mx-auto px-4 mt-2">
+          <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-600 dark:text-red-400 flex items-center justify-between shadow-xs">
+            <span className="flex items-center gap-2">
+              <span>⚠️</span>
+              <span>{authError}</span>
+            </span>
+            <div className="flex items-center gap-3">
+              <a
+                href="/auth/login?next=/"
+                className="underline hover:text-red-700 dark:hover:text-red-300 font-semibold"
+              >
+                Try again
+              </a>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="text-[var(--muted)] hover:text-[var(--text)] font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-2xl mx-auto">
       <div className="mb-8">
         <h1 className="text-4xl md:text-5xl font-extrabold text-[var(--accent)] tracking-tight">

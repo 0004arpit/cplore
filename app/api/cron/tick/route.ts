@@ -288,7 +288,7 @@ export async function POST(request: NextRequest) {
   } catch (err: unknown) {
     console.error("Cron tick error:", err instanceof Error ? err.message : err);
     return NextResponse.json(
-      { error: "internal_error", message: err instanceof Error ? err.message : "Error running tick" },
+      { error: "internal_error", message: "An unexpected error occurred." },
       { status: 500 }
     );
   }

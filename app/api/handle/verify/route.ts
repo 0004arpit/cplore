@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import {
   cfFetch,
   CodeforcesUnavailableError,
@@ -12,6 +12,8 @@ import {
   evaluateVerificationAttempt,
   computeNextFailureState,
 } from "@/lib/auth/handle-verify";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
 interface CodeforcesUserInfo {
   handle: string;
@@ -21,12 +23,8 @@ interface CodeforcesUserInfo {
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -36,6 +34,11 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:verify`, 10, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
     }
 
     const platform = "codeforces";
@@ -76,16 +79,16 @@ export async function POST(request: Request) {
     // Direct Codeforces fetch (never reads handle_cache)
     let cfUser: CodeforcesUserInfo;
     try {
-      const res = await cfFetch<{ status: "OK"; result: CodeforcesUserInfo[] }>(
+      const users = await cfFetch<CodeforcesUserInfo[]>(
         `https://codeforces.com/api/user.info?handles=${encodeURIComponent(challenge.handle)}`
       );
-      if (!res.result || res.result.length === 0) {
+      if (!users || users.length === 0) {
         return NextResponse.json(
           { error: "Codeforces user not found." },
           { status: 404 }
         );
       }
-      cfUser = res.result[0];
+      cfUser = users[0];
     } catch (cfErr) {
       if (cfErr instanceof CodeforcesUserNotFoundError) {
         return NextResponse.json(
@@ -122,10 +125,7 @@ export async function POST(request: Request) {
 
       if (claimErr) {
         console.error("claim_handle RPC error:", claimErr);
-        return NextResponse.json(
-          { error: "Failed to claim handle in database." },
-          { status: 500 }
-        );
+        return internalErrorResponse();
       }
 
       // Delete challenge row after successful verification
@@ -160,9 +160,6 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     console.error("Handle verification route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

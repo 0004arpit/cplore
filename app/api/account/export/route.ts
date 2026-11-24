@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { internalErrorResponse } from "@/lib/security";
 
 export async function GET() {
   try {
@@ -54,9 +55,6 @@ export async function GET() {
     });
   } catch (err) {
     console.error("Account export error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

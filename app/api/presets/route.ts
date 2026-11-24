@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { filterPresetSchema } from "@/lib/account/schemas";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
 export async function GET() {
   try {
@@ -14,6 +16,11 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:presets:get`, 60, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
+    }
+
     const { data: presets, error } = await supabase
       .from("filter_presets")
       .select("id, name, filters")
@@ -22,29 +29,19 @@ export async function GET() {
 
     if (error) {
       console.error("Fetch filter_presets error:", error);
-      return NextResponse.json(
-        { error: "Failed to fetch presets" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ presets: presets || [] });
   } catch (err) {
     console.error("Presets GET route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -54,6 +51,11 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:presets:post`, 60, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
     }
 
     const rawBody = await request.json().catch(() => null);
@@ -101,29 +103,19 @@ export async function POST(request: Request) {
         );
       }
       console.error("Insert filter_presets error:", error);
-      return NextResponse.json(
-        { error: "Failed to save preset" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ success: true, preset: data }, { status: 201 });
   } catch (err) {
     console.error("Presets POST route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }
 
 export async function DELETE(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -135,7 +127,13 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const idParam = requestUrl.searchParams.get("id");
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:presets:delete`, 60, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
+    }
+
+    const { searchParams } = new URL(request.url);
+    const idParam = searchParams.get("id");
     if (!idParam) {
       return NextResponse.json(
         { error: "Preset ID is required" },
@@ -159,18 +157,12 @@ export async function DELETE(request: Request) {
 
     if (error) {
       console.error("Delete filter_presets error:", error);
-      return NextResponse.json(
-        { error: "Failed to delete preset" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("Presets DELETE route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

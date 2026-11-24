@@ -10,6 +10,7 @@ import { AnalyzerClient } from "@/components/AnalyzerClient";
 import { parseUrlState } from "@/lib/analyzer/url-state";
 import { createClient } from "@/lib/supabase/server";
 import { HeaderUser } from "@/components/Header";
+import { getClientIp } from "@/lib/ratelimit";
 
 export const maxDuration = 60;
 
@@ -35,10 +36,7 @@ export default async function AnalyzerPage({
   const initialUrlState = parseUrlState(sp);
 
   const headersList = await headers();
-  const ip =
-    headersList.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    headersList.get("x-real-ip") ||
-    "127.0.0.1";
+  const ip = getClientIp(headersList);
 
   const tPageStart = performance.now();
 

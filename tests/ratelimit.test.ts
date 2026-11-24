@@ -6,6 +6,7 @@ import {
   calculateWindowReset,
   retryAcquireLock,
   checkInMemoryRateLimit,
+  getClientIp,
 } from "../lib/ratelimit";
 
 describe("ratelimit pure logic", () => {
@@ -36,6 +37,76 @@ describe("ratelimit pure logic", () => {
     // 60s or more elapsed -> 0
     expect(calculateWindowReset(firstTs, windowMs, 75_000)).toBe(0);
   });
+});
+
+describe("getClientIp (Hardened Platform-Gated Extraction B1 & )", () => {
+  it("when VERCEL is true: prioritizes x-vercel-forwarded-for over x-real-ip and ignores spoofed x-vercel-ip / cf-connecting-ip", () => {
+    vi.stubEnv("VERCEL", "1");
+    const h = new Headers({
+      "x-vercel-ip": "198.51.100.99",
+      "cf-connecting-ip": "198.51.100.98",
+      "x-vercel-forwarded-for": "198.51.100.1, 198.51.100.2",
+      "x-real-ip": "198.51.100.3",
+      "x-forwarded-for": "198.51.100.4",
+    });
+    // Should pick rightmost from x-vercel-forwarded-for
+    expect(getClientIp(h)).toBe("198.51.100.2");
+    vi.unstubAllEnvs();
+  });
+
+  it("when VERCEL is true: falls back to x-real-ip if x-vercel-forwarded-for is missing", () => {
+    vi.stubEnv("VERCEL", "1");
+    const h = new Headers({
+      "x-real-ip": "198.51.100.3",
+      "x-forwarded-for": "198.51.100.4",
+    });
+    expect(getClientIp(h)).toBe("198.51.100.3");
+    vi.unstubAllEnvs();
+  });
+
+  it("when VERCEL is NOT set: ignores spoofed edge headers and uses rightmost x-forwarded-for", () => {
+    vi.unstubAllEnvs();
+    delete process.env.VERCEL;
+    const h = new Headers({
+      "x-vercel-ip": "1.1.1.1",
+      "cf-connecting-ip": "2.2.2.2",
+      "x-vercel-forwarded-for": "3.3.3.3",
+      "x-real-ip": "4.4.4.4",
+      "x-forwarded-for": "5.5.5.5, 6.6.6.6",
+    });
+    // Neither x-vercel-* nor x-real-ip nor cf-connecting-ip trusted outside Vercel
+    expect(getClientIp(h)).toBe("6.6.6.6");
+  });
+
+  it("picks the rightmost IP in x-forwarded-for to prevent leftmost spoofing", () => {
+    delete process.env.VERCEL;
+    const h = new Headers({
+      "x-forwarded-for": "1.2.3.4, 203.0.113.195, 198.51.100.77",
+    });
+    expect(getClientIp(h)).toBe("198.51.100.77");
+  });
+
+  it("handles whitespace and trailing commas in x-forwarded-for", () => {
+    delete process.env.VERCEL;
+    const h = new Headers({
+      "x-forwarded-for": "1.2.3.4 , 198.51.100.88 ,  ",
+    });
+    expect(getClientIp(h)).toBe("198.51.100.88");
+  });
+
+  it("falls back to 127.0.0.1 when headers are empty or missing", () => {
+    delete process.env.VERCEL;
+    const h1 = new Headers();
+    expect(getClientIp(h1)).toBe("127.0.0.1");
+
+    const h2 = new Headers({
+      "x-forwarded-for": "",
+    });
+    expect(getClientIp(h2)).toBe("127.0.0.1");
+  });
+});
+
+describe("ratelimit locks and in-memory fallback", () => {
 
   it("retryAcquireLock succeeds immediately if lock is free", async () => {
     const tryAcquire = vi.fn().mockResolvedValue(true);
@@ -134,6 +205,22 @@ describe("ratelimit pure logic", () => {
 
     // 6th request must fail
     const blocked = checkInMemoryRateLimit(key, limit, windowMs, store);
+    expect(blocked.success).toBe(false);
+    expect(blocked.remaining).toBe(0);
+  });
+
+  it("checkIdentifierRateLimit enforces authenticated user limit via in-memory fallback (B4)", async () => {
+    const { checkIdentifierRateLimit } = await import("../lib/ratelimit");
+    const userId = "test-user-b4-limits";
+    const limit = 3;
+
+    for (let i = 1; i <= limit; i++) {
+      const res = await checkIdentifierRateLimit(userId, limit, 60);
+      expect(res.success).toBe(true);
+      expect(res.remaining).toBe(limit - i);
+    }
+
+    const blocked = await checkIdentifierRateLimit(userId, limit, 60);
     expect(blocked.success).toBe(false);
     expect(blocked.remaining).toBe(0);
   });

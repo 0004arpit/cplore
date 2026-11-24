@@ -1,4 +1,29 @@
 import crypto from "crypto";
+import { NextResponse } from "next/server";
+
+/**
+ * Standard generic 500 internal error response.
+ * Prevents leakage of internal stack traces, database schema details, or error messages.
+ */
+export function internalErrorResponse() {
+  return NextResponse.json(
+    { error: "internal_error", message: "An unexpected error occurred." },
+    { status: 500 }
+  );
+}
+
+/**
+ * Standard 429 rate limit exceeded response.
+ */
+export function rateLimitResponse(resetSeconds?: number) {
+  return NextResponse.json(
+    { error: "rate_limit_exceeded", message: "Too many requests. Please try again later." },
+    {
+      status: 429,
+      headers: resetSeconds ? { "Retry-After": String(resetSeconds) } : undefined,
+    }
+  );
+}
 
 /**
  * Pure timing-safe bearer token verification.

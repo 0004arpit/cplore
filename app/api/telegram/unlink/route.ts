@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
+import { internalErrorResponse } from "@/lib/security";
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -35,9 +32,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("Telegram unlink error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

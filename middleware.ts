@@ -13,9 +13,9 @@ export function middleware(request: NextRequest) {
     default-src 'self';
     script-src 'self' 'nonce-${nonce}' 'strict-dynamic' ${isDev ? "'unsafe-eval'" : ""};
     style-src 'self' 'unsafe-inline';
-    img-src 'self' blob: data: https://userpic.codeforces.org https://*.codeforces.org https://*.codeforces.com;
+    img-src 'self' blob: data: https://userpic.codeforces.org https://*.codeforces.org https://*.codeforces.com https://*.googleusercontent.com;
     font-src 'self';
-    connect-src 'self' https://codeforces.com;
+    connect-src 'self' https://codeforces.com https://*.supabase.co;
     object-src 'none';
     base-uri 'self';
     form-action 'self';

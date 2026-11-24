@@ -1,17 +1,14 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { isSameOrigin, isRecentSignIn } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin, isRecentSignIn } from "@/lib/auth/helpers";
 import { validateDeletionConfirmation } from "@/lib/account/deletion";
+import { internalErrorResponse } from "@/lib/security";
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  // Safeguard c: CSRF Origin check
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  // Safeguard c: Strict CSRF validation
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -76,10 +73,7 @@ export async function POST(request: Request) {
     const { error: deleteErr } = await admin.auth.admin.deleteUser(user.id);
     if (deleteErr) {
       console.error("Admin deleteUser error:", deleteErr);
-      return NextResponse.json(
-        { error: "Failed to delete user account." },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     // Sign out session and clear cookies
@@ -91,9 +85,6 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     console.error("Account deletion handler error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

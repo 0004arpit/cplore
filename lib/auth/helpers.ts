@@ -1,3 +1,5 @@
+import { NextResponse } from "next/server";
+
 /**
  * Auth and URL security helpers for CpLore Phase 4.
  */
@@ -59,6 +61,38 @@ export function isRecentSignIn(
 }
 
 /**
+ * Resolves the canonical origin of the request, respecting NEXT_PUBLIC_SITE_URL in production
+ * or reverse-proxy edge headers (x-forwarded-host, x-forwarded-proto).
+ */
+export function getCanonicalOrigin(request: Request): string {
+  if (process.env.NEXT_PUBLIC_SITE_URL) {
+    try {
+      const siteUrl = new URL(process.env.NEXT_PUBLIC_SITE_URL);
+      return siteUrl.origin;
+    } catch {
+      // Fall through to headers if invalid URL
+    }
+  }
+
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+
+  if (forwardedHost) {
+    const host = forwardedHost.split(",")[0].trim();
+    if (/^[a-zA-Z0-9.\-:]+$/.test(host)) {
+      return `${forwardedProto}://${host}`;
+    }
+  }
+
+  try {
+    const requestUrl = new URL(request.url);
+    return requestUrl.origin;
+  } catch {
+    return "http://localhost:3000";
+  }
+}
+
+/**
  * Origin/CSRF validation for state-changing route handlers.
  */
 export function isSameOrigin(
@@ -76,4 +110,36 @@ export function isSameOrigin(
   } catch {
     return false;
   }
+}
+
+/**
+ * Strict fail-closed CSRF validation for state-changing route handlers.
+ * Enforces:
+ * 1. Sec-Fetch-Site is not 'cross-site'
+ * 2. Origin header is present and non-empty
+ * 3. Origin matches request.url origin (or NEXT_PUBLIC_SITE_URL fallback behind proxies)
+ * Returns a 403 NextResponse if invalid, or null if valid.
+ */
+export function verifyCsrfOrigin(request: Request): NextResponse | null {
+  const secFetchSite = request.headers.get("sec-fetch-site");
+  if (secFetchSite === "cross-site") {
+    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
+  }
+
+  const origin = request.headers.get("origin");
+  if (!origin) {
+    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
+  }
+
+  const requestUrl = new URL(request.url);
+  if (isSameOrigin(origin, requestUrl.origin)) {
+    return null;
+  }
+
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  if (siteUrl && isSameOrigin(origin, siteUrl)) {
+    return null;
+  }
+
+  return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 }

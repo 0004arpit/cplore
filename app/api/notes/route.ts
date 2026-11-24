@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { problemNoteSchema } from "@/lib/account/schemas";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
 export async function GET() {
   try {
@@ -14,6 +16,11 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:notes:get`, 60, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
+    }
+
     const { data: notes, error } = await supabase
       .from("problem_notes")
       .select("problem_id, status, note")
@@ -21,29 +28,19 @@ export async function GET() {
 
     if (error) {
       console.error("Fetch problem_notes error:", error);
-      return NextResponse.json(
-        { error: "Failed to fetch notes" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ notes: notes || [] });
   } catch (err) {
     console.error("Notes GET route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   try {
     const supabase = await createClient();
@@ -53,6 +50,11 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:notes:post`, 60, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
     }
 
     const rawBody = await request.json().catch(() => null);
@@ -103,18 +105,12 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("Upsert problem_notes error:", error);
-      return NextResponse.json(
-        { error: "Failed to save note" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     return NextResponse.json({ success: true, note: data });
   } catch (err) {
     console.error("Notes POST route error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }

@@ -1,20 +1,18 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { isSameOrigin } from "@/lib/auth/helpers";
+import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import {
   generateLinkToken,
   hashLinkToken,
   buildTelegramDeepLink,
 } from "@/lib/telegram/tokens";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
-
-  if (origin && !isSameOrigin(origin, requestUrl.origin)) {
-    return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
-  }
+  const csrfBlock = verifyCsrfOrigin(request);
+  if (csrfBlock) return csrfBlock;
 
   const botUsername = process.env.TELEGRAM_BOT_USERNAME;
   if (!botUsername) {
@@ -32,6 +30,11 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:link-token`, 10, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
     }
 
     const token = generateLinkToken();
@@ -54,10 +57,7 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("Insert telegram_link_token error:", error);
-      return NextResponse.json(
-        { error: "Failed to generate connection token" },
-        { status: 500 }
-      );
+      return internalErrorResponse();
     }
 
     const deepLink = buildTelegramDeepLink(botUsername, token);
@@ -68,9 +68,6 @@ export async function POST(request: Request) {
     });
   } catch (err) {
     console.error("Telegram link-token error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+    return internalErrorResponse();
   }
 }
