@@ -70,5 +70,6 @@ export const profileUpdateSchema = z.object({
   alert_hour: z.number().int().min(0).max(23).optional(),
   alert_one_hour_before: z.boolean().optional(),
   alert_divisions: z.array(z.enum(VALID_DIVISIONS)).optional(),
+  is_public: z.boolean().optional(),
 });
 export type ProfileUpdateInput = z.infer<typeof profileUpdateSchema>;

@@ -27,6 +27,7 @@ interface HeaderProps {
   isCold?: boolean;
   currentUser?: HeaderUser | null;
   showSheets?: boolean;
+  showSocial?: boolean;
 }
 
 export function Header({
@@ -39,6 +40,7 @@ export function Header({
   isCold,
   currentUser,
   showSheets,
+  showSocial,
 }: HeaderProps) {
   const router = useRouter();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -46,6 +48,9 @@ export function Header({
   const [user, setUser] = useState<HeaderUser | null>(currentUser ?? null);
   const [sheetsEnabled, setSheetsEnabled] = useState(
     showSheets ?? (process.env.NEXT_PUBLIC_FEATURE_SHEETS === "true")
+  );
+  const [socialEnabled, setSocialEnabled] = useState(
+    showSocial ?? (process.env.NEXT_PUBLIC_FEATURE_SOCIAL === "true")
   );
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -78,6 +83,9 @@ export function Header({
           const data = await res.json();
           if (data?.sheetsEnabled !== undefined) {
             setSheetsEnabled(data.sheetsEnabled);
+          }
+          if (data?.socialEnabled !== undefined) {
+            setSocialEnabled(data.socialEnabled);
           }
           if (data?.profile) {
             setUser({
@@ -163,6 +171,14 @@ export function Header({
               className="text-xs font-semibold px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors"
             >
               Sheets
+            </a>
+          )}
+          {socialEnabled && (
+            <a
+              href="/social"
+              className="text-xs font-semibold px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+            >
+              Social
             </a>
           )}
           <span className="text-[var(--muted)]">/</span>

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { isSheetsEnabled } from "@/lib/flags";
+import { isSheetsEnabled, isSocialEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { profileUpdateSchema } from "@/lib/account/schemas";
 import { internalErrorResponse } from "@/lib/security";
@@ -35,6 +35,7 @@ export async function GET() {
       profile,
       linkedHandle: handleRow?.display_handle || handleRow?.handle || null,
       sheetsEnabled: isSheetsEnabled(),
+      socialEnabled: isSocialEnabled(),
     });
   } catch (err) {
     console.error("Profile GET route error:", err);

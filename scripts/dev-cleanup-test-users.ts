@@ -22,7 +22,7 @@ async function main() {
   console.log(`Total users in DEV auth.users: ${allUsers.length}`);
 
   // Strict email filter matching test user patterns
-  const testUserPattern = /^(test_rls_[ab]_\d+|test_sheets_[ab]_\d+|test_sheets_flow_\d+|test-alert-dryrun-\d+|lockout-test-\d+)@(example\.com|cplore\.dev)$/;
+  const testUserPattern = /^(test_rls_[ab]_\d+|test_sheets_[ab]_\d+|test_sheets_flow_\d+|test_social_[abc]_\d+|test-alert-dryrun-\d+|lockout-test-\d+)@(example\.com|cplore\.dev)$/;
   const matchingUsers = allUsers.filter((u) => u.email && testUserPattern.test(u.email));
 
   console.log(`Matching leftover test users found: ${matchingUsers.length}`);
