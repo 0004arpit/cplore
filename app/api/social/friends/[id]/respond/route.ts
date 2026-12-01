@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { isSocialEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
+import { friendIdParamSchema } from "@/lib/social/schemas";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 import { friendRespondSchema } from "@/lib/social/schemas";
@@ -20,6 +21,10 @@ export async function POST(
 
   try {
     const { id } = await params;
+    const idParsed = friendIdParamSchema.safeParse(id);
+    if (!idParsed.success) {
+      return NextResponse.json({ error: "Invalid friend id." }, { status: 400 });
+    }
     const supabase = await createClient();
     const {
       data: { user },
@@ -31,7 +36,7 @@ export async function POST(
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:respond`, 30, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
     const rawBody = await request.json().catch(() => null);
@@ -43,7 +48,7 @@ export async function POST(
       );
     }
 
-    const result = await respondFriendRequest(user.id, id, parsed.data.action);
+    const result = await respondFriendRequest(user.id, idParsed.data, parsed.data.action);
     if (result.error) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }

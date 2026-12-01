@@ -76,7 +76,8 @@ export function buildWeeklyReport(
   for (const set of dailySets) {
     const isComplete =
       set.items.length > 0 && set.items.every((it) => it.solved_at !== null);
-    setMap.set(set.set_date, isComplete);
+    // OR-merge sets that share a date (one per sheet), as calculateStreak does.
+    setMap.set(set.set_date, (setMap.get(set.set_date) ?? false) || isComplete);
   }
 
   let completeDays = 0;
@@ -161,4 +162,30 @@ export function buildWeeklyReport(
     startDate,
     endDate,
   };
+}
+
+/**
+ * One solved entry per canonical problem for the weekly report. A daily-set
+ * solve is stored twice (daily_set_items.solved_at and user_problem_stats.first_ac_at, the
+ * latter keyed by canonical id), so the raw union counted it twice. Keeps the earliest
+ * solve time and the daily item's concrete problem id (used for metadata and the link).
+ */
+export function mergeSolvedItems(
+  dailyItems: Array<{ problem_id: string; canonical_id?: string | null; solved_at: string | null }>,
+  statsRows: Array<{ problem_id: string; first_ac_at: string | null }>
+): SolvedProblemItem[] {
+  const byCanonical = new Map<string, SolvedProblemItem>();
+  const add = (key: string, problemId: string, solvedAt: string) => {
+    const prev = byCanonical.get(key);
+    if (!prev || (prev.solved_at !== null && Date.parse(solvedAt) < Date.parse(prev.solved_at))) {
+      byCanonical.set(key, { problem_id: prev?.problem_id ?? problemId, solved_at: solvedAt });
+    }
+  };
+  for (const it of dailyItems) {
+    if (it.solved_at) add(it.canonical_id || it.problem_id, it.problem_id, it.solved_at);
+  }
+  for (const st of statsRows) {
+    if (st.first_ac_at) add(st.problem_id, st.problem_id, st.first_ac_at);
+  }
+  return Array.from(byCanonical.values());
 }

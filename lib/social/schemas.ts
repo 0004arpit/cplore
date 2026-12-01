@@ -13,6 +13,12 @@ export const friendRequestSchema = z.object({
 });
 export type FriendRequestInput = z.infer<typeof friendRequestSchema>;
 
+/**
+ * Path parameter for /api/social/friends/[id] routes: the other user's auth UUID.
+ * Strict validation prevents PostgREST filter injection.
+ */
+export const friendIdParamSchema = z.uuid();
+
 export const friendRespondSchema = z.object({
   action: z.enum(["accept", "decline"]),
 });

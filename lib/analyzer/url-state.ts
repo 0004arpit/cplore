@@ -42,7 +42,7 @@ export const DEFAULT_URL_STATE: AnalyzerUrlState = {
 
 /**
  * Pure URL state parser and validator.
- * Ensures malformed or invalid inputs fall back to safe defaults without crashing (spec 19.2 1c).
+ * Ensures malformed or invalid inputs fall back to safe defaults without crashing.
  */
 export function parseUrlState(searchParams: URLSearchParams): AnalyzerUrlState {
   const viewParam = searchParams.get("view");

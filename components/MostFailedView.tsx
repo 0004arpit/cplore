@@ -164,7 +164,7 @@ export function MostFailedView({
         </div>
       )}
 
-      {/* Pagination (Strictly 20 rows per page, ) */}
+      {/* Pagination (strictly 20 rows per page) */}
       {paged.totalPages > 1 && (
         <div className="flex items-center justify-between px-4 py-3 bg-[var(--surface)] border border-[var(--border)] rounded-lg text-sm">
           <div className="text-xs text-[var(--muted)]">

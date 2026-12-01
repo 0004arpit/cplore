@@ -11,7 +11,11 @@ export interface TelegramSendResult {
 export interface TelegramSendOptions {
   botToken?: string;
   fetchFn?: typeof fetch;
+  timeoutMs?: number;
 }
+
+/** A hung Telegram call must not stall the sequential alert loop in the tick. */
+export const TELEGRAM_TIMEOUT_MS = 10_000;
 
 /**
  * Sends a plain text message via Telegram Bot API.
@@ -45,6 +49,7 @@ export async function sendTelegramMessage(
   try {
     const res = await fetcher(url, {
       method: "POST",
+      signal: AbortSignal.timeout(options?.timeoutMs ?? TELEGRAM_TIMEOUT_MS),
       headers: {
         "Content-Type": "application/json",
       },

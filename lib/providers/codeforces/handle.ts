@@ -1,5 +1,5 @@
 /**
- * Handle validation regex per spec: ^[A-Za-z0-9_.-]{3,24}$
+ * Handle validation regex: ^[A-Za-z0-9_.-]{3,24}$
  */
 export const HANDLE_REGEX = /^[A-Za-z0-9_.-]{3,24}$/;
 

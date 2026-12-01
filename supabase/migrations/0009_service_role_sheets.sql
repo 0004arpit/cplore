@@ -1,4 +1,4 @@
--- Forward migration 0009: Explicit service_role grants on sheets tables and sequences hardening
+-- Forward migration 0009: Explicit service_role grants on sheets tables and sequences
 -- Grants required because 0001 revoked default privileges from public schema.
 
 grant all on table

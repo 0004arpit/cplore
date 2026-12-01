@@ -8,7 +8,7 @@ import {
 } from "../lib/analyzer/contest-boxes";
 import { CompactContest, CompactProblem } from "../lib/analyzer/compact";
 
-describe("Contest Boxes Pure Functions ( & A6)", () => {
+describe("Contest Boxes Pure Functions", () => {
   describe("compareProblemIndices", () => {
     it("orders standard problem indices naturally: A < B1 < B2 < C < D1 < D2 < E", () => {
       const indices = ["E", "D2", "B1", "A", "C", "B2", "D1"];
@@ -92,7 +92,7 @@ describe("Contest Boxes Pure Functions ( & A6)", () => {
     });
   });
 
-  describe("computeContestUnsolvedKeys & Unrated Invariants (A6)", () => {
+  describe("computeContestUnsolvedKeys & Unrated Invariants", () => {
     const makeProblem = (i: string, r: number | null, s: 0 | 1 | 2 | 3): CompactProblem => ({
       i,
       r,
@@ -160,7 +160,7 @@ describe("Contest Boxes Pure Functions ( & A6)", () => {
     });
   });
 
-  describe("sortContestRows sorting and tie-breaking invariants ( / A6)", () => {
+  describe("sortContestRows sorting and tie-breaking invariants", () => {
     const makeContest = (
       id: string,
       date: string,

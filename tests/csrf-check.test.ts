@@ -4,16 +4,15 @@ import path from "path";
 
 /**
  * Pure test enforcing that every state-changing HTTP route (POST, PUT, DELETE, PATCH)
- * verifies the client's Origin/Referer header against CSRF attacks & B6.
+ * verifies the client's Origin/Referer header against CSRF attacks.
  */
-describe("CSRF Protection Static Coverage (B6 & )", () => {
+describe("CSRF Protection Static Coverage", () => {
   const EXEMPT_ROUTES = new Set([
     "app/api/telegram/route.ts", // Webhook authenticated via X-Telegram-Bot-Api-Secret-Token
     "app/api/cron/tick/route.ts", // Automated Cron authenticated via Bearer CRON_SECRET
     "app/api/cron/sync-problems/route.ts", // Automated Cron authenticated via Bearer CRON_SECRET
     "app/auth/callback/route.ts", // OAuth callback redirect
     "app/auth/login/route.ts", // OAuth initiation
-    "app/auth/signout/route.ts", // Server redirect
   ]);
 
   function findRoutes(dir: string, baseDir: string = dir): string[] {

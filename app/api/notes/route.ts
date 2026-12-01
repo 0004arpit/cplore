@@ -4,6 +4,7 @@ import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { problemNoteSchema } from "@/lib/account/schemas";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
+import { fetchAllPages } from "@/lib/supabase/paging";
 
 export async function GET() {
   try {
@@ -21,17 +22,19 @@ export async function GET() {
       return rateLimitResponse(rl.reset);
     }
 
-    const { data: notes, error } = await supabase
-      .from("problem_notes")
-      .select("problem_id, status, note")
-      .eq("user_id", user.id);
+    // Up to 5000 notes per user: page past PostgREST's 1000-row cap. A failed page throws
+    // (generic 500) rather than returning a silently truncated list.
+    const notes = await fetchAllPages<{ problem_id: string; status: string | null; note: string | null }>(
+      (from, to) =>
+        supabase
+          .from("problem_notes")
+          .select("problem_id, status, note")
+          .eq("user_id", user.id)
+          .order("problem_id", { ascending: true })
+          .range(from, to)
+    );
 
-    if (error) {
-      console.error("Fetch problem_notes error:", error);
-      return internalErrorResponse();
-    }
-
-    return NextResponse.json({ notes: notes || [] });
+    return NextResponse.json({ notes });
   } catch (err) {
     console.error("Notes GET route error:", err);
     return internalErrorResponse();

@@ -4,15 +4,21 @@ import { parseHandle } from "@/lib/providers/codeforces/handle";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { checkRateLimit, acquireGlobalThrottle } from "@/lib/ratelimit";
 import { serverLRU } from "@/lib/analyzer/lru";
+import { isFreshFetchedAt } from "@/lib/analyzer/freshness";
+import { fetchAllPages } from "@/lib/supabase/paging";
+import { isCodeforcesEnabled } from "@/lib/flags";
+import { selectReusableRating } from "@/lib/analyzer/rating-reuse";
 import {
   cfFetch,
   CodeforcesUserNotFoundError,
+  CODEFORCES_DISABLED_MESSAGE,
   classifyApiError,
   logServerError,
 } from "@/lib/providers/codeforces/client";
 import {
   foldSubmissions,
   FoldState,
+  ProblemStats,
   RawSubmission,
   ContestLookup,
   ProblemLookup,
@@ -49,14 +55,6 @@ function formatCompactRatingHistory(
   }));
 }
 
-let catalogCache: {
-  contests: NormalizedContest[];
-  problems: NormalizedProblem[];
-  loadedAt: number;
-} | null = null;
-
-const CATALOG_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-
 async function getCatalogForContests(
   admin: ReturnType<typeof getAdminClient>,
   contestIds: string[]
@@ -68,21 +66,6 @@ async function getCatalogForContests(
     return { allContests: [], allProblems: [] };
   }
 
-  const now = Date.now();
-  if (catalogCache && now - catalogCache.loadedAt < CATALOG_CACHE_TTL_MS) {
-    console.log(`[CATALOG_METRICS]`, JSON.stringify({
-      cacheHit: true,
-      roundTrips: 0,
-      durations: [],
-      totalCatalogMs: 0,
-    }));
-    const idSet = new Set(contestIds);
-    return {
-      allContests: catalogCache.contests.filter((c) => idSet.has(c.id)),
-      allProblems: catalogCache.problems.filter((p) => idSet.has(p.contest_id)),
-    };
-  }
-
   const tCatStart = performance.now();
   const CHUNK_SIZE = 75;
   const chunks: string[][] = [];
@@ -90,33 +73,41 @@ async function getCatalogForContests(
     chunks.push(contestIds.slice(i, i + CHUNK_SIZE));
   }
 
+  // Each chunk is paged with a stable order: 75 large ICPC-style rounds can exceed
+  // PostgREST's 1000-row cap (the old .limit(2000) did not lift that cap).
   const durations: number[] = [];
-  const contestPromises = chunks.map((chunk) => {
+  const timed = async <T,>(load: () => Promise<T[]>): Promise<T[]> => {
     const tStart = performance.now();
-    return admin
-      .from("contests")
-      .select("*")
-      .in("id", chunk)
-      .then((res) => {
-        durations.push(Math.round(performance.now() - tStart));
-        if (res.error) throw new Error(`Error loading contests chunk: ${res.error.message}`);
-        return res.data || [];
-      });
-  });
+    const rows = await load();
+    durations.push(Math.round(performance.now() - tStart));
+    return rows;
+  };
 
-  const problemPromises = chunks.map((chunk) => {
-    const tStart = performance.now();
-    return admin
-      .from("problems")
-      .select("*")
-      .in("contest_id", chunk)
-      .limit(2000)
-      .then((res) => {
-        durations.push(Math.round(performance.now() - tStart));
-        if (res.error) throw new Error(`Error loading problems chunk: ${res.error.message}`);
-        return res.data || [];
-      });
-  });
+  const contestPromises = chunks.map((chunk) =>
+    timed(() =>
+      fetchAllPages<NormalizedContest>((from, to) =>
+        admin
+          .from("contests")
+          .select("*")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
+    )
+  );
+
+  const problemPromises = chunks.map((chunk) =>
+    timed(() =>
+      fetchAllPages<NormalizedProblem>((from, to) =>
+        admin
+          .from("problems")
+          .select("*")
+          .in("contest_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to)
+      )
+    )
+  );
 
   const [contestResults, problemResults] = await Promise.all([
     Promise.all(contestPromises),
@@ -218,12 +209,16 @@ export type Phase1Result =
       isFresh: true;
       data: AnalyzerResponse;
       compact: CompactAnalyzerPayload;
+      /** Server-only fold stats (canonical_id -> ProblemStats); never sent to the browser. */
+      stats: Record<string, ProblemStats>;
     }
   | {
       success: true;
       isFresh: false;
       data: AnalyzerResponse;
       compact: CompactAnalyzerPayload;
+      /** Server-only fold stats (canonical_id -> ProblemStats); never sent to the browser. */
+      stats: Record<string, ProblemStats>;
       phase1Context: Phase1Context;
     }
   | {
@@ -242,6 +237,8 @@ export type Phase2ServiceResult =
       success: false;
       error: string;
       message: string;
+      /** HTTP status for the standalone Phase 2 route (e.g. 429 when rate limited). */
+      status?: number;
     };
 
 export type AnalyzerResult =
@@ -267,9 +264,19 @@ export async function fetchAnalyzerPhase1(
     };
   }
 
+  // Kill-switch: no Codeforces data at all (live or cached) while off.
+  if (!isCodeforcesEnabled()) {
+    return {
+      success: false,
+      status: 503,
+      error: "codeforces_unavailable",
+      message: CODEFORCES_DISABLED_MESSAGE,
+    };
+  }
+
   const normalizedHandle = parsed.normalized;
 
-  // Setup internal 50s deadline using AbortController (owner decision d)
+  // Setup internal 50s deadline using AbortController
   const abortController = new AbortController();
   const deadlineTimeout = setTimeout(() => {
     abortController.abort();
@@ -278,7 +285,7 @@ export async function fetchAnalyzerPhase1(
   try {
     const admin = getAdminClient();
 
-    // Parallel cached rate limit check (60/min) and handle_cache DB read (A2 / )
+    // Parallel cached rate limit check (60/min) and handle_cache DB read
     const [cachedRowResult, cachedRateLimit] = await Promise.all([
       admin
         .from("handle_cache")
@@ -335,7 +342,7 @@ export async function fetchAnalyzerPhase1(
         if (cachedRow.rating_history) {
           compact.ratingHistory = formatCompactRatingHistory(cachedRow.rating_history as UserRatingChange[]);
         }
-        return { success: true, isFresh: true, data: lruHit, compact };
+        return { success: true, isFresh: true, data: lruHit, compact, stats: cachedRow.stats ?? {} };
       }
 
       // LRU miss: load scoped catalog for attended contests, build response, and store in LRU
@@ -369,10 +376,10 @@ export async function fetchAnalyzerPhase1(
       if (cachedRow.rating_history) {
         compact.ratingHistory = formatCompactRatingHistory(cachedRow.rating_history as UserRatingChange[]);
       }
-      return { success: true, isFresh: true, data: response, compact };
+      return { success: true, isFresh: true, data: response, compact, stats: foldState.stats };
     }
 
-    // Uncached / Stale -> Charge uncached rate limit bucket (5/min) before CF calls (A2)
+    // Uncached / Stale -> Charge uncached rate limit bucket (5/min) before CF calls
     const uncachedRateLimit = await checkRateLimit(ip, false);
     if (!uncachedRateLimit.success) {
       clearTimeout(deadlineTimeout);
@@ -433,13 +440,14 @@ export async function fetchAnalyzerPhase1(
       }
     } catch (err: unknown) {
       if (err instanceof CodeforcesUserNotFoundError) {
-        await admin.from("handle_cache").upsert({
+        const { error: negErr } = await admin.from("handle_cache").upsert({
           platform: "codeforces",
           handle: normalizedHandle,
           display_handle: normalizedHandle,
           not_found: true,
           fetched_at: new Date().toISOString(),
         });
+        if (negErr) console.error("handle_cache negative-cache write failed:", negErr.message);
 
         clearTimeout(deadlineTimeout);
         return {
@@ -565,6 +573,7 @@ export async function fetchAnalyzerPhase1(
       isFresh: false,
       data: phase1Response,
       compact,
+      stats: full.stats,
       phase1Context: {
         rawHandle,
         normalizedHandle,
@@ -614,58 +623,105 @@ export async function fetchAnalyzerPhase2(
     };
   }
 
+  if (!isCodeforcesEnabled()) {
+    return {
+      success: false,
+      error: "codeforces_unavailable",
+      message: CODEFORCES_DISABLED_MESSAGE,
+      status: 503,
+    };
+  }
+
   const normalizedHandle = parsed.normalized;
   const admin = getAdminClient();
 
-  // If no phase1Context provided (e.g. standalone retry from /api/cf/[handle]/phase2)
+  // Standalone retry from /api/cf/[handle]/phase2 (no Phase 1 context).
+  // Serve cached rating data only while the row is fresh (< 10 minutes).
+  // Charge the per-IP cached or uncached bucket before any work.
   if (!phase1Context) {
+    let row: {
+      fetched_at?: string | null;
+      profile?: UserProfile | null;
+      rating_history?: UserRatingChange[] | null;
+    } | null = null;
     try {
-      const { data: row } = await admin
+      const { data } = await admin
         .from("handle_cache")
-        .select("*")
+        .select("fetched_at, profile, rating_history, not_found")
         .eq("platform", "codeforces")
         .eq("handle", normalizedHandle)
         .maybeSingle();
-
-      if (row && row.rating_history && row.profile) {
-        const ratingChanges: Record<string, number> = {};
-        for (const r of (row.rating_history as UserRatingChange[]) || []) {
-          ratingChanges[`cf:${r.contestId}`] = r.newRating - r.oldRating;
-        }
-        return {
-          success: true,
-          data: {
-            profile: {
-              rating: row.profile.rating ?? null,
-              maxRating: row.profile.maxRating ?? null,
-              rank: row.profile.rank ?? null,
-              maxRank: row.profile.maxRank ?? null,
-            },
-            ratingChanges,
-            ratingHistory: formatCompactRatingHistory(row.rating_history as UserRatingChange[]),
-          },
-        };
-      }
+      row = data && !data.not_found ? data : null;
     } catch {
-      // Fall through to live fetch
+      row = null;
+    }
+
+    const now = Date.now();
+    const servableFromCache = Boolean(
+      row && row.rating_history && row.profile && isFreshFetchedAt(row.fetched_at, now)
+    );
+
+    const rl = await checkRateLimit(ip, servableFromCache);
+    if (!rl.success) {
+      return {
+        success: false,
+        error: "rate_limited",
+        message: "Too many requests. Please try again shortly.",
+        status: 429,
+      };
+    }
+
+    if (servableFromCache && row?.profile && row.rating_history) {
+      const ratingChanges: Record<string, number> = {};
+      for (const r of row.rating_history) {
+        ratingChanges[`cf:${r.contestId}`] = r.newRating - r.oldRating;
+      }
+      return {
+        success: true,
+        data: {
+          profile: {
+            rating: row.profile.rating ?? null,
+            maxRating: row.profile.maxRating ?? null,
+            rank: row.profile.rank ?? null,
+            maxRank: row.profile.maxRank ?? null,
+          },
+          ratingChanges,
+          ratingHistory: formatCompactRatingHistory(row.rating_history),
+        },
+      };
     }
   }
 
-  // Outbound call: cfFetch automatically enforces >= 2.1s throttle gap
   try {
-    const tRatingStart = Date.now();
-    const ratings = await cfFetch<UserRatingChange[]>(
-      `https://codeforces.com/api/user.rating?handle=${encodeURIComponent(normalizedHandle)}`
-    );
-    const tRatingEnd = Date.now();
-    console.log(`[STAGE_METRICS]`, JSON.stringify({
-      stage: "user_rating",
-      ratingStart: tRatingStart,
-      ratingEnd: tRatingEnd,
-      ratingMs: tRatingEnd - tRatingStart,
-    }));
+    // Reuse the cached user.rating while it is under 6 hours old (shouldRefresh is
+    // computed in Phase 1 from info_fetched_at); otherwise make the second call.
+    const reusable = phase1Context
+      ? selectReusableRating(phase1Context.cachedRow, phase1Context.shouldRefresh)
+      : null;
 
-    const ratingHistory: UserRatingChange[] = ratings ?? [];
+    let ratingHistory: UserRatingChange[];
+    let infoFetchedAtIso: string | null = null;
+    if (reusable) {
+      ratingHistory = reusable.ratingHistory;
+      infoFetchedAtIso = reusable.infoFetchedAt;
+      console.log(`[STAGE_METRICS]`, JSON.stringify({ stage: "user_rating", reused: true }));
+    } else {
+      // Outbound call: cfFetch automatically enforces >= 2.1s throttle gap
+      const tRatingStart = Date.now();
+      const ratings = await cfFetch<UserRatingChange[]>(
+        `https://codeforces.com/api/user.rating?handle=${encodeURIComponent(normalizedHandle)}`
+      );
+      const tRatingEnd = Date.now();
+      console.log(`[STAGE_METRICS]`, JSON.stringify({
+        stage: "user_rating",
+        reused: false,
+        ratingStart: tRatingStart,
+        ratingEnd: tRatingEnd,
+        ratingMs: tRatingEnd - tRatingStart,
+      }));
+      ratingHistory = ratings ?? [];
+    }
+
     const { rating, maxRating } = deriveRatings(ratingHistory);
 
     const ratingChanges: Record<string, number> = {};
@@ -699,7 +755,8 @@ export async function fetchAnalyzerPhase2(
         not_found: false,
         profile: fullProfile,
         rating_history: ratingHistory,
-        info_fetched_at: nowIso,
+        // A reused rating keeps its original fetch time, or the 6-hour rule never fires.
+        info_fetched_at: infoFetchedAtIso ?? nowIso,
         attended: phase1Context.persisted.attended,
         stats: phase1Context.persisted.stats,
         last_submission_id: phase1Context.persisted.last_submission_id,
@@ -712,14 +769,23 @@ export async function fetchAnalyzerPhase2(
       const writeTask = async () => {
         const tWriteStart = performance.now();
         try {
-          await admin.from("handle_cache").upsert(writeData);
+          // supabase-js reports failures in { error } instead of throwing: a silent
+          // failure here would make every later lookup of this handle a cold fetch.
+          const { error: writeErr } = await admin.from("handle_cache").upsert(writeData);
+          if (writeErr) {
+            console.error("handle_cache write failed:", writeErr.message);
+            return;
+          }
           console.log(`[STAGE_METRICS]`, JSON.stringify({
             stage: "handle_cache_write",
             writeMs: Math.round(performance.now() - tWriteStart),
             blocksResponse: false,
           }));
         } catch (writeErr) {
-          console.error("handle_cache write failed:", writeErr);
+          console.error(
+            "handle_cache write failed:",
+            writeErr instanceof Error ? writeErr.message : String(writeErr)
+          );
         }
       };
 

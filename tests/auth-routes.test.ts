@@ -73,7 +73,37 @@ describe("OAuth Login Route (/auth/login)", () => {
     });
   });
 
-  it("respects x-forwarded-host and x-forwarded-proto for canonical redirectTo", async () => {
+  it("respects x-forwarded-host and x-forwarded-proto for canonical redirectTo on Vercel", async () => {
+    process.env.VERCEL = "1";
+    try {
+      mockSignInWithOAuth.mockResolvedValue({
+        data: { url: "https://test.supabase.co/auth/v1/authorize" },
+        error: null,
+      });
+
+      const req = new Request("http://127.0.0.1:3000/auth/login?next=/sheets", {
+        headers: {
+          "x-forwarded-host": "cplore.vercel.app",
+          "x-forwarded-proto": "https",
+        },
+      });
+
+      const res = await authLoginGet(req);
+      expect(res.status).toBe(307);
+
+      expect(mockSignInWithOAuth).toHaveBeenCalledWith({
+        provider: "google",
+        options: {
+          redirectTo: "https://cplore.vercel.app/auth/callback?next=%2Fsheets",
+        },
+      });
+    } finally {
+      delete process.env.VERCEL;
+    }
+  });
+
+  it("ignores spoofed x-forwarded-host when not on Vercel", async () => {
+    delete process.env.VERCEL;
     mockSignInWithOAuth.mockResolvedValue({
       data: { url: "https://test.supabase.co/auth/v1/authorize" },
       error: null,
@@ -81,7 +111,7 @@ describe("OAuth Login Route (/auth/login)", () => {
 
     const req = new Request("http://127.0.0.1:3000/auth/login?next=/sheets", {
       headers: {
-        "x-forwarded-host": "cplore.vercel.app",
+        "x-forwarded-host": "evil.com",
         "x-forwarded-proto": "https",
       },
     });
@@ -92,7 +122,7 @@ describe("OAuth Login Route (/auth/login)", () => {
     expect(mockSignInWithOAuth).toHaveBeenCalledWith({
       provider: "google",
       options: {
-        redirectTo: "https://cplore.vercel.app/auth/callback?next=%2Fsheets",
+        redirectTo: "http://127.0.0.1:3000/auth/callback?next=%2Fsheets",
       },
     });
   });

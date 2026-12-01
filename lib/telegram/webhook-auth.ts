@@ -13,6 +13,7 @@ export function verifyTelegramWebhookSecret(
   const expectedBuf = Buffer.from(expectedSecret);
 
   if (headerBuf.length !== expectedBuf.length) {
+    crypto.timingSafeEqual(expectedBuf, expectedBuf);
     return false;
   }
 

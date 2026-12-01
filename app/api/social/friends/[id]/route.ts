@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { isSocialEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
+import { friendIdParamSchema } from "@/lib/social/schemas";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 import { removeFriendship } from "@/lib/social/service";
@@ -19,6 +20,10 @@ export async function DELETE(
 
   try {
     const { id } = await params;
+    const idParsed = friendIdParamSchema.safeParse(id);
+    if (!idParsed.success) {
+      return NextResponse.json({ error: "Invalid friend id." }, { status: 400 });
+    }
     const supabase = await createClient();
     const {
       data: { user },
@@ -30,10 +35,10 @@ export async function DELETE(
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:remove`, 30, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
-    const result = await removeFriendship(user.id, id);
+    const result = await removeFriendship(user.id, idParsed.data);
     if (result.error) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }

@@ -526,7 +526,7 @@ export function CalendarClient({ initialContests }: CalendarClientProps) {
           </div>
 
           <p className="text-[11px] text-[var(--muted)] italic">
-            * Google Calendar refreshes subscribed feeds every few hours (great for planning). Real-time Telegram alerts are coming in Phase 5.
+            * Google Calendar refreshes subscribed feeds every few hours (great for planning). For real-time reminders, turn on Telegram alerts in Settings.
           </p>
         </section>
       </main>

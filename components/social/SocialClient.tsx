@@ -198,9 +198,6 @@ export function SocialClient({
           <div>
             <div className="flex items-center gap-3">
               <h1 className="text-2xl font-bold text-[var(--text)]">Social & Community</h1>
-              <span className="text-xs px-2.5 py-0.5 rounded-full font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
-                Phase 8
-              </span>
             </div>
             <p className="text-sm text-[var(--muted)] mt-1">
               Connect with fellow competitive programmers, track milestone streak badges, and

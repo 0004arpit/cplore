@@ -13,14 +13,25 @@ export function internalErrorResponse() {
 }
 
 /**
- * Standard 429 rate limit exceeded response.
+ * Retry-After value in whole seconds, never negative, zero or NaN: any unusable
+ * input becomes 1. Returns undefined only when no reset was given.
+ */
+export function retryAfterSeconds(resetSeconds?: number): number | undefined {
+  if (resetSeconds === undefined) return undefined;
+  return Number.isFinite(resetSeconds) && resetSeconds > 0 ? Math.ceil(resetSeconds) : 1;
+}
+
+/**
+ * Standard 429 rate limit exceeded response. resetSeconds is the number of seconds until
+ * the window resets (RateLimitResult.reset), not a timestamp.
  */
 export function rateLimitResponse(resetSeconds?: number) {
+  const retryAfter = retryAfterSeconds(resetSeconds);
   return NextResponse.json(
     { error: "rate_limit_exceeded", message: "Too many requests. Please try again later." },
     {
       status: 429,
-      headers: resetSeconds ? { "Retry-After": String(resetSeconds) } : undefined,
+      headers: retryAfter !== undefined ? { "Retry-After": String(retryAfter) } : undefined,
     }
   );
 }

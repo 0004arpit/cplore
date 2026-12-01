@@ -26,13 +26,13 @@ export class ServerLRUCache {
 
   /**
    * Retrieves memoized response if present.
-   * If row is aged (now - fetchedAt >= 10 min), returns null and evicts entry ( compliance).
+   * If row is aged (now - fetchedAt >= 10 min), returns null and evicts entry.
    */
   public get(key: string, now: number = Date.now()): AnalyzerResponse | null {
     const entry = this.cache.get(key);
     if (!entry) return null;
 
-    // Strict  freshness check: aged entry must NEVER be served from memoized cache
+    // Strict freshness check: aged entry must NEVER be served from memoized cache
     if (now - entry.fetchedAt >= 10 * 60 * 1000) {
       this.cache.delete(key);
       return null;

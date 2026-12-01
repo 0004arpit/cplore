@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { parseTelegramCommand } from "@/lib/telegram/commands";
+import {
+  parseTelegramCommand,
+  isAllowedInChat,
+  PRIVATE_CHAT_ONLY_START_MESSAGE,
+  PRIVATE_CHAT_ONLY_STOP_MESSAGE,
+} from "@/lib/telegram/commands";
 import { hashLinkToken, isTokenExpired } from "@/lib/telegram/tokens";
 import { sendTelegramMessage } from "@/lib/telegram/client";
 import { verifyTelegramWebhookSecret } from "@/lib/telegram/webhook-auth";
@@ -46,6 +51,22 @@ export async function POST(request: Request) {
   const cmd = parseTelegramCommand(text);
   const admin = getAdminClient();
 
+  // /start and /stop only in a private chat with the bot.
+  if (!isAllowedInChat(cmd, chat.type)) {
+    if (cmd.type === "start") {
+      // The token is now visible to the whole group: cancel it so no member can redeem it.
+      const { error: burnErr } = await admin
+        .from("telegram_link_tokens")
+        .delete()
+        .eq("token_hash", hashLinkToken(cmd.token));
+      if (burnErr) console.error("Group-posted link token delete failed:", burnErr.message);
+      await sendTelegramMessage(chatId, PRIVATE_CHAT_ONLY_START_MESSAGE);
+    } else {
+      await sendTelegramMessage(chatId, PRIVATE_CHAT_ONLY_STOP_MESSAGE);
+    }
+    return NextResponse.json({ ok: true });
+  }
+
   if (cmd.type === "start") {
     const tokenHash = hashLinkToken(cmd.token);
     const { data: tokenRow } = await admin
@@ -56,10 +77,11 @@ export async function POST(request: Request) {
 
     if (!tokenRow || isTokenExpired(tokenRow.expires_at, Date.now())) {
       if (tokenRow) {
-        await admin
+        const { error: expDelErr } = await admin
           .from("telegram_link_tokens")
           .delete()
           .eq("token_hash", tokenHash);
+        if (expDelErr) console.error("Expired link token delete failed:", expDelErr.message);
       }
       await sendTelegramMessage(
         chatId,
@@ -68,28 +90,42 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    // Valid token: move chat_id if already linked to another account
-    await admin.from("telegram_links").delete().eq("chat_id", chatId);
-    await admin.from("telegram_links").upsert(
-      {
-        user_id: tokenRow.user_id,
-        chat_id: chatId,
-        linked_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id" }
-    );
+    // Valid token: move chat_id if already linked to another account.
+    // Write errors are checked; the user is never told "Linked" when it failed,
+    // and the token stays usable for a retry in that case.
+    const { error: moveErr } = await admin.from("telegram_links").delete().eq("chat_id", chatId);
+    const { error: linkErr } = moveErr
+      ? { error: moveErr }
+      : await admin.from("telegram_links").upsert(
+          {
+            user_id: tokenRow.user_id,
+            chat_id: chatId,
+            linked_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id" }
+        );
+    if (linkErr) {
+      console.error("telegram_links link failed:", linkErr.message);
+      await sendTelegramMessage(
+        chatId,
+        "Linking failed because of a server error. Please try the same link again in a minute."
+      );
+      return NextResponse.json({ ok: true });
+    }
 
     // Automatically enable alerts on initial link
-    await admin
+    const { error: alertsErr } = await admin
       .from("profiles")
       .update({ alerts_enabled: true })
       .eq("id", tokenRow.user_id);
+    if (alertsErr) console.error("Enable alerts after link failed:", alertsErr.message);
 
-    // Delete used token
-    await admin
+    // Delete used token (single use)
+    const { error: tokenDelErr } = await admin
       .from("telegram_link_tokens")
       .delete()
       .eq("token_hash", tokenHash);
+    if (tokenDelErr) console.error("Used link token delete failed:", tokenDelErr.message);
 
     await sendTelegramMessage(
       chatId,
@@ -115,10 +151,20 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (linkRow) {
-      await admin
+      const { error: stopErr } = await admin
         .from("profiles")
         .update({ alerts_enabled: false })
         .eq("id", linkRow.user_id);
+
+      if (stopErr) {
+        // Never confirm "turned off" when the update failed.
+        console.error("Disable alerts via /stop failed:", stopErr.message);
+        await sendTelegramMessage(
+          chatId,
+          "Could not turn alerts off because of a server error. Please send /stop again in a minute."
+        );
+        return NextResponse.json({ ok: true });
+      }
 
       await sendTelegramMessage(
         chatId,

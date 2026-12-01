@@ -1,5 +1,5 @@
 -- supabase/migrations/0010_service_role_social.sql
--- Forward migration 0010: Explicit service_role grants on social tables hardening
+-- Forward migration 0010: Explicit service_role grants on social tables
 -- Grants required because 0001 revoked default privileges from public schema.
 
 grant all on table

@@ -42,3 +42,20 @@ export function parseTelegramCommand(
 
   return { type: "help" };
 }
+
+/**
+ * Account-changing commands only work in a private chat with the bot. In a group,
+ * every member would receive the linked user's alerts and any member could /stop them.
+ */
+export function isAllowedInChat(cmd: ParsedTelegramCommand, chatType: string): boolean {
+  if (cmd.type === "start" || cmd.type === "stop") {
+    return chatType === "private";
+  }
+  return true;
+}
+
+export const PRIVATE_CHAT_ONLY_START_MESSAGE =
+  "For your privacy, CpLore can only be linked in a private chat with this bot. This link was posted in a group, so it has been cancelled. Please create a new link in CpLore Settings and open it in a private chat: https://cplore.vercel.app/settings";
+
+export const PRIVATE_CHAT_ONLY_STOP_MESSAGE =
+  "Alerts can only be turned off from a private chat with this bot, or in CpLore Settings: https://cplore.vercel.app/settings";

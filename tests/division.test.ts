@@ -3,7 +3,7 @@ import { parseDivision, DIVISION_ORDER } from "../lib/providers/codeforces/divis
 import { Division } from "../lib/providers/types";
 
 describe("parseDivision pure logic", () => {
-  it("has exact division order per spec", () => {
+  it("has exact division order", () => {
     const expected: Division[] = [
       "div1",
       "div1_2",

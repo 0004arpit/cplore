@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
-import { internalErrorResponse } from "@/lib/security";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 
 export async function POST(request: Request) {
   const csrfBlock = verifyCsrfOrigin(request);
@@ -18,16 +19,29 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    // Per-user limit (each call costs Supabase reads/writes).
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:telegram:unlink`, 10, 60);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
+    }
+
     const admin = getAdminClient();
 
-    // Delete telegram_links for user
-    await admin.from("telegram_links").delete().eq("user_id", user.id);
+    // Delete telegram_links for user, then disable alerts (errors checked).
+    const { error: linkErr } = await admin.from("telegram_links").delete().eq("user_id", user.id);
+    if (linkErr) {
+      console.error("telegram_links delete failed:", linkErr.message);
+      return internalErrorResponse();
+    }
 
-    // Disable alerts in profile
-    await admin
+    const { error: profileErr } = await admin
       .from("profiles")
       .update({ alerts_enabled: false })
       .eq("id", user.id);
+    if (profileErr) {
+      console.error("profiles alerts_enabled update failed:", profileErr.message);
+      return internalErrorResponse();
+    }
 
     return NextResponse.json({ success: true });
   } catch (err) {

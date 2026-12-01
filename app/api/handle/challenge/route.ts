@@ -4,14 +4,31 @@ import { getAdminClient } from "@/lib/supabase/admin";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { parseHandle } from "@/lib/providers/codeforces/handle";
 import { generateChallengeCode } from "@/lib/auth/handle-verify";
-import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { checkIdentifierRateLimit, getClientIp } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
+import { isCodeforcesEnabled } from "@/lib/flags";
+import { CODEFORCES_DISABLED_MESSAGE } from "@/lib/providers/codeforces/client";
 
 export async function POST(request: Request) {
   const csrfBlock = verifyCsrfOrigin(request);
   if (csrfBlock) return csrfBlock;
 
+  // A code that cannot be verified is useless while Codeforces is off.
+  if (!isCodeforcesEnabled()) {
+    return NextResponse.json({ error: CODEFORCES_DISABLED_MESSAGE }, { status: 503 });
+  }
+
   try {
+    // Per-IP limit alongside the per-user one (same 10 per minute).
+    const ipRl = await checkIdentifierRateLimit(
+      `ip:${getClientIp(request.headers)}:handle:challenge`,
+      10,
+      60
+    );
+    if (!ipRl.success) {
+      return rateLimitResponse(ipRl.reset);
+    }
+
     const supabase = await createClient();
     const {
       data: { user },
@@ -47,12 +64,17 @@ export async function POST(request: Request) {
     const admin = getAdminClient();
 
     // Check existing challenge to avoid overriding active block
-    const { data: existing } = await admin
+    const { data: existing, error: existingErr } = await admin
       .from("handle_challenges")
-      .select("id, attempts, blocked_until")
+      .select("blocked_until")
       .eq("user_id", user.id)
       .eq("platform", platform)
       .maybeSingle();
+    if (existingErr) {
+      // Fail closed: the block check must not be skipped on a read error.
+      console.error("handle_challenges read failed:", existingErr.message);
+      return internalErrorResponse();
+    }
 
     const now = Date.now();
     if (existing?.blocked_until) {
@@ -71,27 +93,23 @@ export async function POST(request: Request) {
     const code = generateChallengeCode();
     const expires_at = new Date(now + 10 * 60 * 1000).toISOString(); // 10 minutes
 
-    if (existing) {
-      // Replaces code and expires_at but NEVER resets attempts or blocked_until
-      await admin
-        .from("handle_challenges")
-        .update({
-          handle: cleanHandle,
-          code,
-          expires_at,
-          created_at: new Date().toISOString(),
-        })
-        .eq("id", existing.id);
-    } else {
-      await admin.from("handle_challenges").insert({
+    // One UPSERT on (user_id, platform). Only these columns are written, so on
+    // conflict attempts / blocked_until are never reset; on insert they take their defaults
+    // (0 / null). Replaces the read-then-insert that raced and ignored write errors.
+    const { error: upsertErr } = await admin.from("handle_challenges").upsert(
+      {
         user_id: user.id,
         platform,
         handle: cleanHandle,
         code,
         expires_at,
-        attempts: 0,
-        blocked_until: null,
-      });
+        created_at: new Date(now).toISOString(),
+      },
+      { onConflict: "user_id,platform" }
+    );
+    if (upsertErr) {
+      console.error("handle_challenges upsert failed:", upsertErr.message);
+      return internalErrorResponse();
     }
 
     return NextResponse.json({

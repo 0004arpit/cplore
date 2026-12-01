@@ -26,7 +26,7 @@ export async function GET() {
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:friends:get`, 60, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
     const data = await listFriendships(user.id);
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:friends:post`, 20, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
     const rawBody = await request.json().catch(() => null);

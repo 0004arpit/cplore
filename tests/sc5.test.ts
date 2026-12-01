@@ -7,7 +7,7 @@ import {
 import { UserRatingChange } from "../lib/providers/types";
 import { RawSubmission } from "../lib/providers/codeforces/fold";
 
-describe("Pure Derivations & Decisions", () => {
+describe("Rating Derivations & Refresh Decisions", () => {
   describe("deriveDisplayHandle", () => {
     it("derives official display handle from first submission author", () => {
       const submissions = [

@@ -1,6 +1,6 @@
 import "server-only";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { calculateStreak, SheetDailySetState } from "@/lib/sheets/streak";
+import { SheetDailySetState } from "@/lib/sheets/streak";
 import {
   computeEarnedBadges,
   diffNewBadges,
@@ -11,23 +11,20 @@ import {
 import {
   rankLeaderboardEntries,
   filterOptInFriends,
+  computeUserStreaks,
   LeaderboardEntry,
 } from "@/lib/social/leaderboard";
 import {
   buildWeeklyReport,
+  mergeSolvedItems,
   WeeklyReportSummary,
   SolvedProblemItem,
 } from "@/lib/social/weekly-report";
+import { friendIdParamSchema } from "@/lib/social/schemas";
+import { buildFriendSummary, FriendSummary } from "@/lib/social/friends";
+import { fetchAllPages } from "@/lib/supabase/paging";
 
-export interface FriendSummary {
-  userId: string;
-  handle: string | null;
-  displayName: string | null;
-  isPublic: boolean;
-  status: "pending" | "accepted";
-  direction: "incoming" | "outgoing";
-  createdAt: string;
-}
+export type { FriendSummary };
 
 export interface FriendsListResponse {
   accepted: FriendSummary[];
@@ -82,7 +79,8 @@ export async function syncUserBadges(
 }
 
 /**
- * Lists user friendships (accepted, incoming, outgoing) with handle and display name.
+ * Lists user friendships (accepted, incoming, outgoing). Handle and display name are shown
+ * only for users who are public.
  */
 export async function listFriendships(userId: string): Promise<FriendsListResponse> {
   const admin = getAdminClient();
@@ -134,23 +132,12 @@ export async function listFriendships(userId: string): Promise<FriendsListRespon
   const outgoing: FriendSummary[] = [];
 
   for (const row of rows) {
-    const isSender = row.user_id === userId;
-    const otherId = isSender ? row.friend_id : row.user_id;
-    const profile = profilesMap.get(otherId);
-
-    const summary: FriendSummary = {
-      userId: otherId,
-      handle: handlesMap.get(otherId) || null,
-      displayName: profile?.displayName || null,
-      isPublic: Boolean(profile?.isPublic),
-      status: row.status as "pending" | "accepted",
-      direction: isSender ? "outgoing" : "incoming",
-      createdAt: row.created_at,
-    };
+    // Identity of a non-public friend is masked; the friendship row itself stays.
+    const summary = buildFriendSummary(row, userId, profilesMap, handlesMap);
 
     if (row.status === "accepted") {
       accepted.push(summary);
-    } else if (isSender) {
+    } else if (summary.direction === "outgoing") {
       outgoing.push(summary);
     } else {
       incoming.push(summary);
@@ -171,12 +158,13 @@ export async function sendFriendRequest(
   const admin = getAdminClient();
   const normalized = targetHandle.trim().toLowerCase();
 
-  // 1. Look up target user in linked_handles
+  // 1. Look up target user in linked_handles. Exact match: stored handles are
+  //    lowercase (CHECK handle = lower(handle)); ILIKE treated "_" as a wildcard.
   const { data: targetHandleRow, error: handleErr } = await admin
     .from("linked_handles")
     .select("user_id, handle")
     .eq("platform", "codeforces")
-    .ilike("handle", normalized)
+    .eq("handle", normalized)
     .maybeSingle();
 
   if (handleErr || !targetHandleRow) {
@@ -215,6 +203,9 @@ export async function sendFriendRequest(
     .or(
       `and(user_id.eq.${userId},friend_id.eq.${targetUserId}),and(user_id.eq.${targetUserId},friend_id.eq.${userId})`
     )
+    // Legacy pairs may have rows in both directions; read one instead of erroring.
+    .order("created_at", { ascending: true })
+    .limit(1)
     .maybeSingle();
 
   if (existErr) {
@@ -243,7 +234,15 @@ export async function sendFriendRequest(
   });
 
   if (insertErr) {
-    console.error("Error inserting friendship:", insertErr);
+    // A concurrent request between the same two users lost the race against the
+    // unique pair index (migration 0013) or the primary key.
+    if (insertErr.code === "23505") {
+      return {
+        error: "A friend request between you two already exists. Refresh to see it.",
+        status: 409,
+      };
+    }
+    console.error("Error inserting friendship:", insertErr.message);
     return { error: "Failed to send friend request.", status: 500 };
   }
 
@@ -258,6 +257,10 @@ export async function respondFriendRequest(
   senderUserId: string,
   action: "accept" | "decline"
 ): Promise<{ success?: boolean; error?: string; status: number }> {
+  if (!friendIdParamSchema.safeParse(senderUserId).success) {
+    return { error: "Invalid friend id.", status: 400 };
+  }
+
   const admin = getAdminClient();
 
   const { data: existing, error: fetchErr } = await admin
@@ -306,15 +309,28 @@ export async function removeFriendship(
   userId: string,
   targetUserId: string
 ): Promise<{ success?: boolean; error?: string; status: number }> {
+  // Defense in depth: never pass an unvalidated id to the service-role client.
+  if (!friendIdParamSchema.safeParse(targetUserId).success) {
+    return { error: "Invalid friend id.", status: 400 };
+  }
+
   const admin = getAdminClient();
 
-  const { error } = await admin
-    .from("friendships")
-    .delete()
-    .or(
-      `and(user_id.eq.${userId},friend_id.eq.${targetUserId}),and(user_id.eq.${targetUserId},friend_id.eq.${userId})`
-    );
+  // Two parameterized deletes instead of an interpolated .or() filter string.
+  const [outgoing, incoming] = await Promise.all([
+    admin
+      .from("friendships")
+      .delete()
+      .eq("user_id", userId)
+      .eq("friend_id", targetUserId),
+    admin
+      .from("friendships")
+      .delete()
+      .eq("user_id", targetUserId)
+      .eq("friend_id", userId),
+  ]);
 
+  const error = outgoing.error || incoming.error;
   if (error) {
     console.error("Error deleting friendship:", error);
     return { error: "Failed to remove friendship.", status: 500 };
@@ -348,15 +364,33 @@ export async function getFriendsLeaderboard(
   const streaksMap = new Map<string, { current: number; longest: number }>();
 
   if (userIds.length > 0) {
-    const [{ data: dailySets }, { data: items }] = await Promise.all([
-      admin
-        .from("daily_sets")
-        .select("id, user_id, set_date")
-        .in("user_id", userIds),
-      admin
-        .from("daily_set_items")
-        .select("set_id, solved_at")
-        .in("user_id", userIds),
+    // Paged past PostgREST's 1000-row cap: a few friends with long streaks exceed it fast.
+    const [dailySets, items, tzRows] = await Promise.all([
+      fetchAllPages<{ id: number; user_id: string; set_date: string }>((from, to) =>
+        admin
+          .from("daily_sets")
+          .select("id, user_id, set_date")
+          .in("user_id", userIds)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPages<{ set_id: number; solved_at: string | null }>((from, to) =>
+        admin
+          .from("daily_set_items")
+          .select("set_id, solved_at")
+          .in("user_id", userIds)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      // Each user's own timezone decides their "today".
+      fetchAllPages<{ id: string; timezone: string | null }>((from, to) =>
+        admin
+          .from("profiles")
+          .select("id, timezone")
+          .in("id", userIds)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
     // Group items by set_id
@@ -389,12 +423,12 @@ export async function getFriendsLeaderboard(
       }
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    for (const uid of userIds) {
-      const uSets = setsByUser.get(uid) || [];
-      const stats = calculateStreak(uSets, todayStr);
-      streaksMap.set(uid, { current: stats.currentStreak, longest: stats.longestStreak });
+    const timezoneByUser = new Map<string, string>();
+    for (const row of tzRows) {
+      if (row.timezone) timezoneByUser.set(row.id, row.timezone);
     }
+    const computed = computeUserStreaks(userIds, setsByUser, timezoneByUser, new Date());
+    for (const [uid, st] of computed) streaksMap.set(uid, st);
   }
 
   const candidateEntries: LeaderboardEntry[] = rawRows.map(
@@ -424,6 +458,9 @@ export async function getFriendsLeaderboard(
   return rankLeaderboardEntries(privacyFiltered, metric);
 }
 
+const WEEKLY_SOLVES_LOOKBACK_MS = 8 * 24 * 60 * 60 * 1000;
+const PROBLEM_META_CHUNK = 200;
+
 /**
  * Builds weekly report and synchronizes earned badges for the authenticated user.
  */
@@ -435,12 +472,16 @@ export async function getWeeklyReportAndBadges(userId: string): Promise<{
 }> {
   const admin = getAdminClient();
 
+  // The report only looks at the last 7 local days; 8 days back from now covers every
+  // timezone, so older first-AC rows (possibly thousands) are not read at all.
+  const solvesSinceIso = new Date(Date.now() - WEEKLY_SOLVES_LOOKBACK_MS).toISOString();
+
   const [
     { data: profile },
     { data: handleRow },
-    { data: dailySets },
-    { data: dailyItems },
-    { data: statsSolves },
+    dailySets,
+    dailyItems,
+    statsSolves,
   ] = await Promise.all([
     admin
       .from("profiles")
@@ -453,16 +494,37 @@ export async function getWeeklyReportAndBadges(userId: string): Promise<{
       .eq("user_id", userId)
       .eq("platform", "codeforces")
       .maybeSingle(),
-    admin.from("daily_sets").select("id, set_date").eq("user_id", userId),
-    admin
-      .from("daily_set_items")
-      .select("set_id, problem_id, solved_at")
-      .eq("user_id", userId),
-    admin
-      .from("user_problem_stats")
-      .select("problem_id, first_ac_at")
-      .eq("user_id", userId)
-      .not("first_ac_at", "is", null),
+    // All sets and items are needed for the streak; paged past the 1000-row cap.
+    fetchAllPages<{ id: number; set_date: string }>((from, to) =>
+      admin
+        .from("daily_sets")
+        .select("id, set_date")
+        .eq("user_id", userId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPages<{
+      set_id: number;
+      problem_id: string;
+      canonical_id: string | null;
+      solved_at: string | null;
+    }>((from, to) =>
+      admin
+        .from("daily_set_items")
+        .select("set_id, problem_id, canonical_id, solved_at")
+        .eq("user_id", userId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPages<{ problem_id: string; first_ac_at: string | null }>((from, to) =>
+      admin
+        .from("user_problem_stats")
+        .select("problem_id, first_ac_at")
+        .eq("user_id", userId)
+        .gte("first_ac_at", solvesSinceIso)
+        .order("problem_id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
 
   const timezone = profile?.timezone || "UTC";
@@ -487,53 +549,39 @@ export async function getWeeklyReportAndBadges(userId: string): Promise<{
     })),
   }));
 
-  // Fetch problem metadata (name, rating, tags) for solved problems
-  const solvedProblemIds = new Set<string>();
-  const solvedItemsList: SolvedProblemItem[] = [];
-
-  if (dailyItems) {
-    for (const it of dailyItems) {
-      if (it.solved_at) {
-        solvedProblemIds.add(it.problem_id);
-        solvedItemsList.push({
-          problem_id: it.problem_id,
-          solved_at: it.solved_at,
-        });
-      }
-    }
-  }
-
-  if (statsSolves) {
-    for (const st of statsSolves) {
-      if (st.first_ac_at) {
-        solvedProblemIds.add(st.problem_id);
-        solvedItemsList.push({
-          problem_id: st.problem_id,
-          solved_at: st.first_ac_at,
-        });
-      }
-    }
-  }
+  // Fetch problem metadata (name, rating, tags) for solved problems. One entry per
+  // canonical problem: a daily-set solve is also in user_problem_stats.
+  const solvedItemsList: SolvedProblemItem[] = mergeSolvedItems(dailyItems, statsSolves);
 
   let problemMetaMap = new Map<
     string,
     { name: string; rating: number | null; tags: string[] }
   >();
 
-  if (solvedProblemIds.size > 0) {
-    const { data: probRows } = await admin
+  // Metadata only for solves inside the report window (the only ones the report reads),
+  // fetched in chunks so no id is dropped (the old code kept an arbitrary first 500).
+  const recentIds = Array.from(
+    new Set(
+      solvedItemsList
+        .filter((it) => it.solved_at !== null && Date.parse(it.solved_at) >= Date.parse(solvesSinceIso))
+        .map((it) => it.problem_id)
+    )
+  );
+  for (let i = 0; i < recentIds.length; i += PROBLEM_META_CHUNK) {
+    const chunk = recentIds.slice(i, i + PROBLEM_META_CHUNK);
+    const { data: probRows, error: probErr } = await admin
       .from("problems")
       .select("id, name, rating, tags")
-      .in("id", Array.from(solvedProblemIds).slice(0, 500));
-
-    if (probRows) {
-      for (const pr of probRows) {
-        problemMetaMap.set(pr.id, {
-          name: pr.name,
-          rating: pr.rating,
-          tags: pr.tags || [],
-        });
-      }
+      .in("id", chunk);
+    if (probErr) {
+      throw new Error(`Weekly report problem metadata read failed: ${probErr.message}`);
+    }
+    for (const pr of probRows || []) {
+      problemMetaMap.set(pr.id, {
+        name: pr.name,
+        rating: pr.rating,
+        tags: pr.tags || [],
+      });
     }
   }
 

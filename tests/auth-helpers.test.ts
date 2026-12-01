@@ -1,9 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import {
   sanitizeNextRedirect,
   isRecentSignIn,
   isSameOrigin,
   verifyCsrfOrigin,
+  getCanonicalOrigin,
+  getSafeAuthErrorMessage,
 } from "../lib/auth/helpers";
 
 describe("sanitizeNextRedirect (Open-Redirect Prevention)", () => {
@@ -55,7 +57,7 @@ describe("sanitizeNextRedirect (Open-Redirect Prevention)", () => {
   });
 });
 
-describe("isRecentSignIn (10-minute Staleness Safeguard )", () => {
+describe("isRecentSignIn (10-minute Staleness Safeguard)", () => {
   const now = 1700000000000; // Reference timestamp
 
   it("returns true when signed in within 10 minutes", () => {
@@ -96,7 +98,7 @@ describe("isRecentSignIn (10-minute Staleness Safeguard )", () => {
   });
 });
 
-describe("isSameOrigin (CSRF Origin Validation )", () => {
+describe("isSameOrigin (CSRF Origin Validation)", () => {
   const expected = "https://cplore.vercel.app";
 
   it("returns true for matching origin", () => {
@@ -119,7 +121,7 @@ describe("isSameOrigin (CSRF Origin Validation )", () => {
   });
 });
 
-describe("verifyCsrfOrigin (Fail-Closed CSRF Validation )", () => {
+describe("verifyCsrfOrigin (Fail-Closed CSRF Validation)", () => {
   it("rejects request when Sec-Fetch-Site is cross-site even with matching origin", async () => {
     const req = new Request("http://localhost:3000/api/handle/unlink", {
       method: "POST",
@@ -202,5 +204,134 @@ describe("verifyCsrfOrigin (Fail-Closed CSRF Validation )", () => {
     } finally {
       process.env.NEXT_PUBLIC_SITE_URL = originalSiteUrl;
     }
+  });
+});
+
+describe("getCanonicalOrigin (Host Poisoning Prevention)", () => {
+  const originalSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  const originalVercel = process.env.VERCEL;
+
+  afterEach(() => {
+    if (originalSiteUrl !== undefined) {
+      process.env.NEXT_PUBLIC_SITE_URL = originalSiteUrl;
+    } else {
+      delete process.env.NEXT_PUBLIC_SITE_URL;
+    }
+    if (originalVercel !== undefined) {
+      process.env.VERCEL = originalVercel;
+    } else {
+      delete process.env.VERCEL;
+    }
+  });
+
+  it("prioritizes NEXT_PUBLIC_SITE_URL origin when validly set", () => {
+    process.env.NEXT_PUBLIC_SITE_URL = "https://cplore.com/subpath";
+    const req = new Request("http://localhost:3000/auth/login", {
+      headers: {
+        "x-forwarded-host": "evil.com",
+      },
+    });
+    expect(getCanonicalOrigin(req)).toBe("https://cplore.com");
+  });
+
+  it("ignores X-Forwarded-Host when VERCEL is not set (prevents host header poisoning)", () => {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    delete process.env.VERCEL;
+
+    const req = new Request("http://localhost:3000/auth/login", {
+      headers: {
+        "x-forwarded-host": "evil.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    // Outside Vercel, must fall back strictly to request.url origin
+    expect(getCanonicalOrigin(req)).toBe("http://localhost:3000");
+  });
+
+  it("respects X-Forwarded-Host when VERCEL is set", () => {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    process.env.VERCEL = "1";
+
+    const req = new Request("http://localhost:3000/auth/login", {
+      headers: {
+        "x-forwarded-host": "cplore.vercel.app",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(getCanonicalOrigin(req)).toBe("https://cplore.vercel.app");
+  });
+
+  it("takes the first host in comma-separated X-Forwarded-Host when on Vercel", () => {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    process.env.VERCEL = "1";
+
+    const req = new Request("http://localhost:3000/auth/login", {
+      headers: {
+        "x-forwarded-host": "cplore.vercel.app, proxy.internal",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(getCanonicalOrigin(req)).toBe("https://cplore.vercel.app");
+  });
+
+  it("rejects malicious characters in X-Forwarded-Host even on Vercel", () => {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    process.env.VERCEL = "1";
+
+    const req = new Request("http://localhost:3000/auth/login", {
+      headers: {
+        "x-forwarded-host": "evil.com/exploit",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(getCanonicalOrigin(req)).toBe("http://localhost:3000");
+  });
+});
+
+describe("getSafeAuthErrorMessage (Reflected Phishing Prevention)", () => {
+  it("returns null for null, undefined, empty, or whitespace-only code", () => {
+    expect(getSafeAuthErrorMessage(null)).toBeNull();
+    expect(getSafeAuthErrorMessage(undefined)).toBeNull();
+    expect(getSafeAuthErrorMessage("")).toBeNull();
+    expect(getSafeAuthErrorMessage("   ")).toBeNull();
+  });
+
+  it("returns friendly static message for allowlisted error codes", () => {
+    expect(getSafeAuthErrorMessage("access_denied")).toBe(
+      "Google sign-in was cancelled or access was denied. If testing, please ensure your email is added to the Google OAuth consent test users."
+    );
+    expect(getSafeAuthErrorMessage("auth_exchange_failed")).toBe(
+      "Could not complete sign-in. Your session code may have expired. Please try again."
+    );
+    expect(getSafeAuthErrorMessage("missing_code")).toBe(
+      "Sign-in could not be completed because no authorization code was received."
+    );
+    expect(getSafeAuthErrorMessage("auth_error")).toBe(
+      "Authentication service error. Please try again shortly."
+    );
+    expect(getSafeAuthErrorMessage("auth_callback_error")).toBe(
+      "An unexpected error occurred during sign-in. Please try again."
+    );
+    expect(getSafeAuthErrorMessage("auth_required")).toBe(
+      "Please sign in to access this feature."
+    );
+  });
+
+  it("returns generic fallback without reflecting injected string for arbitrary or malicious inputs", () => {
+    const maliciousInput = "CRITICAL+SECURITY+ALERT:+Call+Support+at+evil.com";
+    const msg = getSafeAuthErrorMessage(maliciousInput);
+    expect(msg).toBe("Authentication error occurred. Please try again.");
+    expect(msg).not.toContain("evil.com");
+    expect(msg).not.toContain("CRITICAL");
+
+    expect(getSafeAuthErrorMessage("javascript:alert(1)")).toBe(
+      "Authentication error occurred. Please try again."
+    );
+    expect(getSafeAuthErrorMessage("<script>alert(1)</script>")).toBe(
+      "Authentication error occurred. Please try again."
+    );
+    expect(getSafeAuthErrorMessage("random_nonexistent_code")).toBe(
+      "Authentication error occurred. Please try again."
+    );
   });
 });

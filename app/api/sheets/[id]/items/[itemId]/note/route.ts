@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { parsePositiveIntParam } from "@/lib/params";
 import { createClient } from "@/lib/supabase/server";
 import { isSheetsEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
@@ -19,10 +20,10 @@ export async function PUT(
 
   try {
     const { id, itemId: rawItemId } = await params;
-    const sheetId = parseInt(id, 10);
-    const itemId = parseInt(rawItemId, 10);
+    const sheetId = parsePositiveIntParam(id);
+    const itemId = parsePositiveIntParam(rawItemId);
 
-    if (isNaN(sheetId) || isNaN(itemId)) {
+    if (sheetId === null || itemId === null) {
       return NextResponse.json({ error: "Invalid sheet or item ID" }, { status: 400 });
     }
 
@@ -35,7 +36,7 @@ export async function PUT(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkIdentifierRateLimit(`user:${user.id}:item:${itemId}:note`, 60, 60);
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:item-note`, 60, 60);
     if (!rl.success) {
       return rateLimitResponse(rl.reset);
     }

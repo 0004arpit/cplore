@@ -28,3 +28,25 @@ describe("verifyBearer pure logic", () => {
   });
 });
 
+
+import { rateLimitResponse, retryAfterSeconds } from "../lib/security";
+
+describe("Retry-After is never negative", () => {
+  it("passes positive seconds through (rounded up)", () => {
+    expect(retryAfterSeconds(42)).toBe(42);
+    expect(retryAfterSeconds(0.2)).toBe(1);
+  });
+
+  it("clamps negative, zero and NaN to 1 (the old social-route bug sent -1796028364)", () => {
+    expect(retryAfterSeconds(-1796028364)).toBe(1);
+    expect(retryAfterSeconds(0)).toBe(1);
+    expect(retryAfterSeconds(Number.NaN)).toBe(1);
+  });
+
+  it("omits the header only when no reset is given", async () => {
+    expect(rateLimitResponse().headers.get("Retry-After")).toBeNull();
+    const res = rateLimitResponse(-5);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("1");
+  });
+});

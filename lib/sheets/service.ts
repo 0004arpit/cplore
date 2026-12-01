@@ -8,12 +8,29 @@ import {
   applyLooseningLadder,
   seededShuffle,
 } from "./picker";
-import { getLocalDate, isSubmissionOnSetDate } from "./timezone";
+import { getLocalDate } from "./timezone";
+import { parseStoredSheetFilters } from "./schemas";
 import {
   cfFetch,
   CodeforcesUnavailableError,
 } from "@/lib/providers/codeforces/client";
-import { fetchAnalyzerPhase1 } from "@/lib/analyzer/service";
+import { fetchAnalyzerPhase1, fetchAnalyzerPhase2 } from "@/lib/analyzer/service";
+import type { ProblemStats } from "@/lib/providers/codeforces/fold";
+import { fetchAllPages } from "@/lib/supabase/paging";
+import {
+  buildSolvedMapFromStats,
+  buildUserProblemStatsRows,
+  diffUserProblemStatsRows,
+  selectItemsSolvedOnSetDate,
+  ExistingUserProblemStatsRow,
+} from "./solves";
+import {
+  SheetsRefreshRateLimitedError,
+  LinkedHandleNotFoundError,
+  SheetActionError,
+} from "./errors";
+
+export { SheetsRefreshRateLimitedError, LinkedHandleNotFoundError, SheetActionError };
 
 export interface UserSolvedInfo {
   linked: boolean;
@@ -41,47 +58,102 @@ export async function refreshUserSolves(
   }
 
   const handle = link.handle;
-  const result = await fetchAnalyzerPhase1(handle, "127.0.0.1");
+  // Per-user rate-limit bucket instead of one shared "127.0.0.1" bucket for everyone.
+  const result = await fetchAnalyzerPhase1(handle, `user:${userId}`);
 
   if (!result.success) {
     if (result.status === 503 || result.status === 504) {
       throw new CodeforcesUnavailableError("Codeforces is unavailable");
     }
-    return { linked: false, solvedMap: new Map() };
+    if (result.status === 429) {
+      // Never treat a throttled refresh as "nothing solved".
+      throw new SheetsRefreshRateLimitedError();
+    }
+    if (result.status === 404) {
+      // The linked account was renamed or deleted on Codeforces: ask the user to re-link.
+      throw new LinkedHandleNotFoundError();
+    }
+    throw new Error(`Solve refresh failed (${result.status}: ${result.error})`);
   }
 
-  const solvedMap = new Map<string, number>();
-
-  if (result.success && result.data?.contests) {
-    for (const contest of result.data.contests) {
-      if (contest.problems) {
-        for (const prob of contest.problems) {
-          if (prob.solvedAtSec !== null) {
-            solvedMap.set(prob.canonical, prob.solvedAtSec);
-          }
-        }
-      }
+  // Persist the incremental fold so the next sheet action within 10 minutes is a
+  // cached read instead of another full user.status fetch. Phase 2 (user.rating) writes
+  // handle_cache only when both calls succeed (Option A); a failure here is only logged.
+  if (!result.isFresh) {
+    const persisted = await fetchAnalyzerPhase2(handle, result.phase1Context);
+    if (!persisted.success) {
+      console.error("handle_cache persist after solve refresh skipped:", persisted.error);
     }
   }
 
-  // Also query existing user_problem_stats to ensure any historical ACs are included
-  const { data: dbStats } = await admin
-    .from("user_problem_stats")
-    .select("problem_id, first_ac_at")
-    .eq("user_id", userId)
-    .eq("platform", "codeforces")
-    .not("first_ac_at", "is", null);
+  // First-AC epoch time for EVERY solved problem (contest, virtual, out-of-competition
+  // and practice), taken from the fold stats, never from relative contest seconds.
+  const solvedMap = buildSolvedMapFromStats(result.stats);
 
-  if (dbStats) {
-    for (const row of dbStats) {
-      if (row.first_ac_at && !solvedMap.has(row.problem_id)) {
-        const sec = Math.floor(new Date(row.first_ac_at).getTime() / 1000);
-        solvedMap.set(row.problem_id, sec);
-      }
+  // Persist user_problem_stats and merge any historical rows
+  // that the current fold does not cover.
+  const existingRows = await syncUserProblemStats(admin, userId, result.stats);
+  for (const row of existingRows) {
+    if (row.first_ac_at && !solvedMap.has(row.problem_id)) {
+      solvedMap.set(row.problem_id, Math.floor(Date.parse(row.first_ac_at) / 1000));
     }
   }
 
   return { linked: true, handle, solvedMap };
+}
+
+const UPS_COLUMNS =
+  "problem_id, first_attempt_at, first_ac_at, attempts, fail_counts, first_ac_mode, first_ac_seconds";
+const UPS_UPSERT_CHUNK = 500;
+
+/**
+ * Writes new or changed user_problem_stats rows for a linked user. After
+ * linking, the server fetches the full history once and writes user_problem_stats; later
+ * refreshes are incremental. Returns the rows that were stored before this call.
+ * Failures are logged and do not block the caller's solve check.
+ */
+export async function syncUserProblemStats(
+  admin: ReturnType<typeof getAdminClient>,
+  userId: string,
+  stats: Record<string, ProblemStats>
+): Promise<ExistingUserProblemStatsRow[]> {
+  let existing: ExistingUserProblemStatsRow[] = [];
+  try {
+    existing = await fetchAllPages<ExistingUserProblemStatsRow>((from, to) =>
+      admin
+        .from("user_problem_stats")
+        .select(UPS_COLUMNS)
+        .eq("user_id", userId)
+        .eq("platform", "codeforces")
+        .order("problem_id", { ascending: true })
+        .range(from, to)
+    );
+  } catch (err) {
+    console.error(
+      "user_problem_stats read failed:",
+      err instanceof Error ? err.message : String(err)
+    );
+    return [];
+  }
+
+  const changed = diffUserProblemStatsRows(
+    buildUserProblemStatsRows(userId, "codeforces", stats),
+    existing
+  );
+
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < changed.length; i += UPS_UPSERT_CHUNK) {
+    const chunk = changed.slice(i, i + UPS_UPSERT_CHUNK).map((r) => ({ ...r, updated_at: nowIso }));
+    const { error } = await admin
+      .from("user_problem_stats")
+      .upsert(chunk, { onConflict: "user_id,platform,problem_id" });
+    if (error) {
+      console.error("user_problem_stats upsert failed:", error.message);
+      break;
+    }
+  }
+
+  return existing;
 }
 
 /**
@@ -100,43 +172,46 @@ export async function getCandidatePool(
 }> {
   const excludedCanonicals = new Set<string>(solvedCanonicalIds);
 
-  // If existing sheet, exclude problems already in daily_set_items and sheet_swapped
+  // If existing sheet, exclude problems already in daily_set_items and sheet_swapped.
+  // Every query below is paged; PostgREST would otherwise cap each at 1000 rows.
   if (sheetId) {
     const [existingItems, swappedItems] = await Promise.all([
-      admin
-        .from("daily_set_items")
-        .select("canonical_id")
-        .eq("sheet_id", sheetId),
-      admin
-        .from("sheet_swapped")
-        .select("canonical_id")
-        .eq("sheet_id", sheetId),
+      fetchAllPages<{ canonical_id: string }>((from, to) =>
+        admin
+          .from("daily_set_items")
+          .select("canonical_id")
+          .eq("sheet_id", sheetId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPages<{ canonical_id: string }>((from, to) =>
+        admin
+          .from("sheet_swapped")
+          .select("canonical_id")
+          .eq("sheet_id", sheetId)
+          .order("canonical_id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
-    if (existingItems.data) {
-      for (const item of existingItems.data) {
-        excludedCanonicals.add(item.canonical_id);
-      }
+    for (const item of existingItems) {
+      excludedCanonicals.add(item.canonical_id);
     }
-
-    if (swappedItems.data) {
-      for (const item of swappedItems.data) {
-        excludedCanonicals.add(item.canonical_id);
-      }
+    for (const item of swappedItems) {
+      excludedCanonicals.add(item.canonical_id);
     }
   }
 
-  // Fetch problems from finished contests with contest_start not null
-  const { data: problems, error } = await admin
-    .from("problems")
-    .select("id, canonical_id, rating, tags, solved_count, contest_start")
-    .not("contest_start", "is", null)
-    .limit(10000);
-
-  if (error || !problems) {
-    console.error("Fetch problems error:", error);
-    return { allAvailable: [], matching: [] };
-  }
+  // Full catalogue of problems from contests with a start time. Errors propagate so a
+  // failed read never produces (and freezes) an empty daily set.
+  const problems = await fetchAllPages<CandidateProblem>((from, to) =>
+    admin
+      .from("problems")
+      .select("id, canonical_id, rating, tags, solved_count, contest_start")
+      .not("contest_start", "is", null)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
 
   const allAvailable: CandidateProblem[] = [];
   const matching: CandidateProblem[] = [];
@@ -183,7 +258,7 @@ export async function generateDailySetForSheet(
     .single();
 
   if (sheetErr || !sheet) {
-    throw new Error("Sheet not found or unauthorized");
+    throw new SheetActionError(404, "Sheet not found or unauthorized");
   }
 
   // 2. Determine local date in user's timezone
@@ -220,7 +295,8 @@ export async function generateDailySetForSheet(
   const solvedCanonicalSet = new Set(userSolved.solvedMap.keys());
 
   // 4. Build candidate pool
-  const filters: SheetFilters = sheet.filters || {};
+  // Never trust the stored JSON shape (direct PostgREST writes skip zod).
+  const filters: SheetFilters = parseStoredSheetFilters(sheet.filters);
   const { allAvailable, matching } = await getCandidatePool(
     admin,
     userId,
@@ -275,17 +351,21 @@ export async function generateDailySetForSheet(
 
   const finalSetId = setId;
 
-  // Read the created set and items (or existing if another tab won)
-  const { data: createdSet } = await admin
+  // Read the created set and items (or existing if another tab won). An error here
+  // must not be reported as an empty "today" set.
+  const { data: createdSet, error: readErr } = await admin
     .from("daily_sets")
     .select("*, daily_set_items(*)")
     .eq("sheet_id", sheetId)
     .eq("set_date", today)
     .single();
+  if (readErr || !createdSet) {
+    throw new Error(`Daily set read after create failed: ${readErr?.message ?? "no row"}`);
+  }
 
   return {
     set: createdSet,
-    items: createdSet?.daily_set_items || [],
+    items: createdSet.daily_set_items || [],
     created: Boolean(finalSetId),
   };
 }
@@ -309,7 +389,7 @@ export async function swapItem(
     .single();
 
   if (!sheet) {
-    throw new Error("Sheet not found or unauthorized");
+    throw new SheetActionError(404, "Sheet not found or unauthorized");
   }
 
   // Find today's set
@@ -322,11 +402,20 @@ export async function swapItem(
     .single();
 
   if (!todaySet) {
-    throw new Error("No active daily set found to swap.");
+    throw new SheetActionError(404, "No active daily set found to swap.");
+  }
+
+  // Swapping is strictly restricted to today's active set.
+  // "today" in the SET's stored timezone, exactly as the swap_item SQL guard (0011)
+  // computes it; the profile timezone may have changed since the set was generated.
+  const today = getLocalDate(new Date(), todaySet.tz || "UTC");
+
+  if (todaySet.set_date !== today) {
+    throw new SheetActionError(400, "Swapping is only allowed on today's active daily set.");
   }
 
   if (todaySet.swaps_used >= 2) {
-    throw new Error("Maximum of 2 swaps per daily set reached.");
+    throw new SheetActionError(400, "Maximum limit of 2 swaps per day reached.");
   }
 
   // Verify item belongs to today's set and is unsolved
@@ -340,30 +429,34 @@ export async function swapItem(
     .maybeSingle();
 
   if (!item) {
-    throw new Error("Item not found or already solved. Only unsolved items can be swapped.");
+    throw new SheetActionError(
+      400,
+      "Item not found or already solved. Only unsolved items can be swapped."
+    );
   }
 
   // Refresh user solved status
   const userSolved = await refreshUserSolves(admin, userId);
   const solvedCanonicalSet = new Set(userSolved.solvedMap.keys());
 
-  // Find replacement candidates
+  // Find replacement candidates (re-validated filters)
+  const filters: SheetFilters = parseStoredSheetFilters(sheet.filters);
   const { allAvailable, matching } = await getCandidatePool(
     admin,
     userId,
     sheetId,
-    sheet.filters,
+    filters,
     solvedCanonicalSet
   );
 
   let replacementPool = matching;
   if (replacementPool.length === 0) {
-    const ladder = applyLooseningLadder(allAvailable, sheet.filters, 1, new Set<string>());
+    const ladder = applyLooseningLadder(allAvailable, filters, 1, new Set<string>());
     replacementPool = ladder.pool;
   }
 
   if (replacementPool.length === 0) {
-    throw new Error("No eligible replacement problems available in catalog.");
+    throw new SheetActionError(400, "No eligible replacement problems available in catalog.");
   }
 
   // Deterministic seed for swap
@@ -394,6 +487,8 @@ export async function swapItem(
   };
 }
 
+const VERIFY_COOLDOWN_MS = 60_000;
+
 /**
  * On-demand solve verification with 60-second cooldown.
  */
@@ -413,58 +508,82 @@ export async function verifyDailySetSolves(
     .maybeSingle();
 
   if (!set) {
-    throw new Error("No active daily set found.");
+    throw new SheetActionError(404, "No active daily set found.");
   }
 
-  // Enforce 60-second cooldown
+  // Claim the 60-second cooldown atomically BEFORE calling Codeforces. A single
+  // conditional UPDATE succeeds for exactly one of N concurrent requests.
   const now = Date.now();
-  if (set.last_checked_at) {
-    const elapsedMs = now - new Date(set.last_checked_at).getTime();
-    if (elapsedMs < 60_000) {
-      return {
-        cooldown: true,
-        cooldownRemainingSeconds: Math.ceil((60_000 - elapsedMs) / 1000),
-        last_checked_at: set.last_checked_at,
-        updatedCount: 0,
-      };
-    }
+  const claimedAtIso = new Date(now).toISOString();
+  const cutoffIso = new Date(now - VERIFY_COOLDOWN_MS).toISOString();
+  const { data: claimed, error: claimErr } = await admin
+    .from("daily_sets")
+    .update({ last_checked_at: claimedAtIso })
+    .eq("id", set.id)
+    .or(`last_checked_at.is.null,last_checked_at.lt."${cutoffIso}"`)
+    .select("id");
+
+  if (claimErr) {
+    throw new Error(`Verify cooldown claim failed: ${claimErr.message}`);
   }
 
-  // Refresh user stats from Codeforces (1 call)
-  const userSolved = await refreshUserSolves(admin, userId);
+  if (!claimed || claimed.length === 0) {
+    const { data: current } = await admin
+      .from("daily_sets")
+      .select("last_checked_at")
+      .eq("id", set.id)
+      .maybeSingle();
+    const lastChecked = current?.last_checked_at ?? set.last_checked_at;
+    const elapsedMs = lastChecked ? now - new Date(lastChecked).getTime() : 0;
+    return {
+      cooldown: true,
+      cooldownRemainingSeconds: Math.max(1, Math.ceil((VERIFY_COOLDOWN_MS - elapsedMs) / 1000)),
+      last_checked_at: lastChecked,
+      updatedCount: 0,
+    };
+  }
+
+  // Refresh user stats from Codeforces (1 call). If it fails, release the claim so the
+  // user is not locked out for 60 seconds by an outage or throttle.
+  let userSolved: UserSolvedInfo;
+  try {
+    userSolved = await refreshUserSolves(admin, userId);
+  } catch (refreshErr) {
+    const { error: releaseErr } = await admin
+      .from("daily_sets")
+      .update({ last_checked_at: set.last_checked_at ?? null })
+      .eq("id", set.id)
+      .eq("last_checked_at", claimedAtIso);
+    if (releaseErr) {
+      // Worst case the user waits out the 60 s cooldown; the original error still surfaces.
+      console.error("Verify cooldown release failed:", releaseErr.message);
+    }
+    throw refreshErr;
+  }
 
   let updatedCount = 0;
   const items = set.daily_set_items || [];
 
-  for (const item of items) {
-    if (item.solved_at !== null) continue;
-
-    const acSec = userSolved.solvedMap.get(item.canonical_id);
-    if (acSec !== undefined) {
-      const acMs = acSec * 1000;
-      // Check if solve occurred on set_date in the set's timezone
-      if (isSubmissionOnSetDate(acMs, set.set_date, set.tz)) {
-        const solvedIso = new Date(acMs).toISOString();
-        await admin
-          .from("daily_set_items")
-          .update({ solved_at: solvedIso })
-          .eq("id", item.id);
-        item.solved_at = solvedIso;
-        updatedCount++;
-      }
+  // AC must fall on set_date in the set's timezone
+  const newlySolved = selectItemsSolvedOnSetDate(items, userSolved.solvedMap, set.set_date, set.tz);
+  for (const { id, solvedAtIso } of newlySolved) {
+    const { error: updErr } = await admin
+      .from("daily_set_items")
+      .update({ solved_at: solvedAtIso })
+      .eq("id", id)
+      .is("solved_at", null);
+    if (updErr) {
+      console.error("daily_set_items solved_at update failed:", updErr.message);
+      continue;
     }
+    const item = items.find((it: { id: number }) => it.id === id);
+    if (item) item.solved_at = solvedAtIso;
+    updatedCount++;
   }
-
-  // Update last_checked_at timestamp on the daily set
-  const checkedAtIso = new Date().toISOString();
-  await admin
-    .from("daily_sets")
-    .update({ last_checked_at: checkedAtIso })
-    .eq("id", set.id);
 
   return {
     cooldown: false,
-    last_checked_at: checkedAtIso,
+    last_checked_at: claimedAtIso,
     updatedCount,
     items,
   };

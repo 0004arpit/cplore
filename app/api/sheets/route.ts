@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { isSheetsEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
-import { sheetCreateSchema } from "@/lib/sheets/schemas";
+import { sheetCreateSchema, withValidatedFilters } from "@/lib/sheets/schemas";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
@@ -38,7 +38,7 @@ export async function GET() {
       return internalErrorResponse();
     }
 
-    return NextResponse.json({ sheets: sheets || [] });
+    return NextResponse.json({ sheets: (sheets || []).map(withValidatedFilters) });
   } catch (err) {
     console.error("Sheets GET route error:", err);
     return internalErrorResponse();
@@ -77,7 +77,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Row cap: 10 sheets per user ( & enforce_row_cap(10) trigger)
+    // Row cap: 10 sheets per user (enforce_row_cap(10) trigger)
     const { count } = await supabase
       .from("sheets")
       .select("*", { count: "exact", head: true })

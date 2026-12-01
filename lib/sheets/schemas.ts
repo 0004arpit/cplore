@@ -72,7 +72,43 @@ export const itemNoteSchema = z.object({
 export type ItemNoteInput = z.infer<typeof itemNoteSchema>;
 
 export const swapItemSchema = z.object({
-  itemId: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
+  // A positive safe integer, as a number or a plain decimal string ("12abc", "0",
+  // "1e3" and leading zeros are rejected).
+  itemId: z.union([
+    z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    z.string().regex(/^[1-9][0-9]{0,15}$/),
+  ]),
 });
 export type SwapItemInput = z.infer<typeof swapItemSchema>;
 
+
+/**
+ * sheets.filters is writable through direct PostgREST (column grant in 0005), which
+ * skips the zod checks above. Every server read re-validates it; anything malformed is
+ * treated as "no filters" instead of crashing /daily, /swap or the sheet pages.
+ */
+export function parseStoredSheetFilters(raw: unknown): SheetFilterInput {
+  const parsed = sheetFilterSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : {};
+}
+
+/** Returns the sheet row with its filters replaced by the re-validated value. */
+export function withValidatedFilters<T extends { filters?: unknown }>(
+  sheet: T
+): T & { filters: SheetFilterInput } {
+  return { ...sheet, filters: parseStoredSheetFilters(sheet.filters) };
+}
+
+/**
+ * Body of POST /api/sheets/pool. A missing or null body means "no filters"; the
+ * optional sheetId must be a positive integer and is ownership-checked before use.
+ */
+export const poolRequestSchema = z.object({
+  filters: sheetFilterSchema.optional(),
+  sheetId: z.number().int().positive().optional(),
+});
+export type PoolRequestInput = z.infer<typeof poolRequestSchema>;
+
+export function parsePoolRequest(rawBody: unknown) {
+  return poolRequestSchema.safeParse(rawBody ?? {});
+}

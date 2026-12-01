@@ -24,7 +24,7 @@ export async function GET() {
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:report:get`, 60, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
     const data = await getWeeklyReportAndBadges(user.id);

@@ -8,13 +8,41 @@ export interface RateLimitResult {
   reset: number;
 }
 
-// In-memory fallback tracking for dev and tests
+// In-memory fallback tracking for dev, tests, and Upstash outages
 const inMemoryCacheMap = new Map<string, number[]>();
 const inMemoryUncachedMap = new Map<string, number[]>();
+// One store per window size so a 60s sweep can never evict 1-hour entries
+const inMemoryIdentifierStores = new Map<number, Map<string, number[]>>();
 let inMemoryThrottleLockUntil = 0;
 
+function getIdentifierStore(windowMs: number): Map<string, number[]> {
+  let store = inMemoryIdentifierStores.get(windowMs);
+  if (!store) {
+    store = new Map<string, number[]>();
+    inMemoryIdentifierStores.set(windowMs, store);
+  }
+  return store;
+}
+
 /**
- * Hardened client IP extraction for rate limiting and B1.
+ * Logs an Upstash failure without secrets (error name and message only).
+ */
+function logUpstashFailure(operation: string, err: unknown): void {
+  const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  console.error(`[Upstash] ${operation} failed; using in-memory fallback. ${detail}`);
+}
+
+function tryAcquireInMemoryThrottle(lockExpiryMs: number): boolean {
+  const now = Date.now();
+  if (now >= inMemoryThrottleLockUntil) {
+    inMemoryThrottleLockUntil = now + lockExpiryMs;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Hardened client IP extraction for rate limiting.
  * Platform gating: edge headers like `x-vercel-forwarded-for` and `x-real-ip`
  * are only trusted when running in a trusted edge environment (`process.env.VERCEL`).
  * Arbitrary headers like `x-vercel-ip` or `cf-connecting-ip` are ignored to prevent
@@ -98,6 +126,25 @@ export async function retryAcquireLock(
   return false;
 }
 
+/**
+ * Lightweight sweep of expired timestamps and empty keys from in-memory rate limit store.
+ * Evicts keys that have zero active timestamps within the current window to prevent unbounded memory growth.
+ */
+export function sweepExpiredInMemoryKeys(
+  store: Map<string, number[]>,
+  windowMs: number,
+  now: number = Date.now()
+): void {
+  for (const [key, timestamps] of store.entries()) {
+    const active = timestamps.filter((t) => now - t < windowMs);
+    if (active.length === 0) {
+      store.delete(key);
+    } else if (active.length < timestamps.length) {
+      store.set(key, active);
+    }
+  }
+}
+
 export function checkInMemoryRateLimit(
   key: string,
   limit: number,
@@ -105,6 +152,12 @@ export function checkInMemoryRateLimit(
   store: Map<string, number[]>
 ): RateLimitResult {
   const now = Date.now();
+
+  // Periodic sweep when store exceeds size threshold to keep memory bounded
+  if (store.size > 1000) {
+    sweepExpiredInMemoryKeys(store, windowMs, now);
+  }
+
   const timestamps = (store.get(key) ?? []).filter((t) => now - t < windowMs);
 
   if (timestamps.length >= limit) {
@@ -158,34 +211,41 @@ export async function checkRateLimit(
   const redis = getRedisClient();
   const prefix = getPrefix();
 
+  const inMemory = () =>
+    isCached
+      ? checkInMemoryRateLimit(ip, 60, 60_000, inMemoryCacheMap)
+      : checkInMemoryRateLimit(ip, 5, 60_000, inMemoryUncachedMap);
+
   if (!redis) {
-    // In-memory fallback
-    if (isCached) {
-      return checkInMemoryRateLimit(ip, 60, 60_000, inMemoryCacheMap);
-    } else {
-      return checkInMemoryRateLimit(ip, 5, 60_000, inMemoryUncachedMap);
-    }
+    return inMemory();
   }
 
-  const ratelimiter = new Ratelimit({
-    redis,
-    limiter: isCached
-      ? Ratelimit.slidingWindow(60, "60 s")
-      : Ratelimit.slidingWindow(5, "60 s"),
-    prefix: `${prefix}ratelimit:${isCached ? "cached" : "uncached"}`,
-  });
+  try {
+    const ratelimiter = new Ratelimit({
+      redis,
+      limiter: isCached
+        ? Ratelimit.slidingWindow(60, "60 s")
+        : Ratelimit.slidingWindow(5, "60 s"),
+      prefix: `${prefix}ratelimit:${isCached ? "cached" : "uncached"}`,
+    });
 
-  const result = await ratelimiter.limit(ip);
-  return {
-    success: result.success,
-    limit: result.limit,
-    remaining: result.remaining,
-    reset: Math.max(0, Math.ceil((result.reset - Date.now()) / 1000)),
-  };
+    const result = await ratelimiter.limit(ip);
+    return {
+      success: result.success,
+      limit: result.limit,
+      remaining: result.remaining,
+      reset: Math.max(0, Math.ceil((result.reset - Date.now()) / 1000)),
+    };
+  } catch (err) {
+    // An Upstash blip must not turn every request into a 500. Keep limiting
+    // per server instance instead of failing open.
+    logUpstashFailure("checkRateLimit", err);
+    return inMemory();
+  }
 }
 
 /**
- * Generic rate limiter for authenticated routes and user actions (B4).
+ * Generic rate limiter for authenticated routes and user actions.
  * Dev/fallback uses in-memory sliding window; production uses Upstash sliding window.
  */
 export async function checkIdentifierRateLimit(
@@ -197,23 +257,31 @@ export async function checkIdentifierRateLimit(
   const prefix = getPrefix();
   const windowMs = windowSeconds * 1000;
 
+  const inMemory = () =>
+    checkInMemoryRateLimit(identifier, limit, windowMs, getIdentifierStore(windowMs));
+
   if (!redis) {
-    return checkInMemoryRateLimit(identifier, limit, windowMs, inMemoryCacheMap);
+    return inMemory();
   }
 
-  const ratelimiter = new Ratelimit({
-    redis,
-    limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
-    prefix: `${prefix}ratelimit:auth`,
-  });
+  try {
+    const ratelimiter = new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
+      prefix: `${prefix}ratelimit:auth`,
+    });
 
-  const result = await ratelimiter.limit(identifier);
-  return {
-    success: result.success,
-    limit: result.limit,
-    remaining: result.remaining,
-    reset: Math.max(0, Math.ceil((result.reset - Date.now()) / 1000)),
-  };
+    const result = await ratelimiter.limit(identifier);
+    return {
+      success: result.success,
+      limit: result.limit,
+      remaining: result.remaining,
+      reset: Math.max(0, Math.ceil((result.reset - Date.now()) / 1000)),
+    };
+  } catch (err) {
+    logUpstashFailure("checkIdentifierRateLimit", err);
+    return inMemory();
+  }
 }
 
 /**
@@ -229,22 +297,21 @@ export async function acquireGlobalThrottle(): Promise<boolean> {
 
   if (!redis) {
     // In-memory mutex for dev/test
-    return retryAcquireLock(async () => {
-      const now = Date.now();
-      if (now >= inMemoryThrottleLockUntil) {
-        inMemoryThrottleLockUntil = now + LOCK_EXPIRY_MS;
-        return true;
-      }
-      return false;
-    });
+    return retryAcquireLock(async () => tryAcquireInMemoryThrottle(LOCK_EXPIRY_MS));
   }
 
   return retryAcquireLock(async () => {
-    const acquired = await redis.set(lockKey, "1", {
-      nx: true,
-      px: LOCK_EXPIRY_MS,
-    });
-    return acquired === "OK";
+    try {
+      const acquired = await redis.set(lockKey, "1", {
+        nx: true,
+        px: LOCK_EXPIRY_MS,
+      });
+      return acquired === "OK";
+    } catch (err) {
+      // Still space Codeforces calls per instance while Upstash is unreachable.
+      logUpstashFailure("acquireGlobalThrottle", err);
+      return tryAcquireInMemoryThrottle(LOCK_EXPIRY_MS);
+    }
   });
 }
 

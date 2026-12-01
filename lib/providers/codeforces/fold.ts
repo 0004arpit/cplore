@@ -143,7 +143,6 @@ export function cloneFoldState(state: FoldState): FoldState {
 
 /**
  * Folds raw submissions into FoldState.
- * Follows spec 7.3, 7.4, 7.5.
  */
 export function foldSubmissions(
   initialState: FoldState,

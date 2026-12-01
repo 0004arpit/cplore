@@ -24,7 +24,7 @@ export async function GET(request: Request) {
 
     const rl = await checkIdentifierRateLimit(`user:${user.id}:social:leaderboard:get`, 60, 60);
     if (!rl.success) {
-      return rateLimitResponse(Math.ceil((rl.reset - Date.now()) / 1000));
+      return rateLimitResponse(rl.reset);
     }
 
     const [weekly, allTime] = await Promise.all([

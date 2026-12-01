@@ -3,7 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { verifyCsrfOrigin, isRecentSignIn } from "@/lib/auth/helpers";
 import { validateDeletionConfirmation } from "@/lib/account/deletion";
-import { internalErrorResponse } from "@/lib/security";
+import { checkIdentifierRateLimit } from "@/lib/ratelimit";
+import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
 
 export async function POST(request: Request) {
   // Safeguard c: Strict CSRF validation
@@ -19,6 +20,12 @@ export async function POST(request: Request) {
 
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    // Safeguard d: Rate limit 3 attempts per hour per user
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:account:delete`, 3, 3600);
+    if (!rl.success) {
+      return rateLimitResponse(rl.reset);
     }
 
     // Safeguard b: Recent sign-in within last 10 minutes

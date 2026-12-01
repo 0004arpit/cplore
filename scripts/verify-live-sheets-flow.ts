@@ -1,5 +1,5 @@
 /**
- * Live Phase 6 Sheets Flow Verification against Next.js production server on DEV (B7).
+ * Live Phase 6 Sheets Flow Verification against Next.js production server on DEV.
  *
  * Verifies end-to-end:
  * 1. Sheet creation (POST /api/sheets)

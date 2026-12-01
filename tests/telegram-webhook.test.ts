@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 import { verifyTelegramWebhookSecret } from "../lib/telegram/webhook-auth";
 import { sendTelegramMessage } from "../lib/telegram/client";
 
-describe("verifyTelegramWebhookSecret (Timing-Safe Authentication )", () => {
+describe("verifyTelegramWebhookSecret (Timing-Safe Authentication)", () => {
   const secret = "correct_webhook_secret_key_123456789";
 
   it("returns true for matching secret", () => {
@@ -17,8 +17,12 @@ describe("verifyTelegramWebhookSecret (Timing-Safe Authentication )", () => {
     expect(verifyTelegramWebhookSecret(wrong, secret)).toBe(false);
   });
 
-  it("returns false for mismatched length", () => {
+  it("returns false for mismatched length while calling timingSafeEqual to avoid length-oracle", () => {
+    const crypto = require("crypto");
+    const spy = vi.spyOn(crypto, "timingSafeEqual");
     expect(verifyTelegramWebhookSecret("short", secret)).toBe(false);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 
   it("returns false for null, undefined, or empty values", () => {

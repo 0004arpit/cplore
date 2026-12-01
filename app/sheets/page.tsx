@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { isSheetsEnabled } from "@/lib/flags";
 import { createClient } from "@/lib/supabase/server";
 import { SheetsListClient } from "@/components/sheets/SheetsListClient";
+import { withValidatedFilters } from "@/lib/sheets/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,7 @@ export default async function SheetsPage() {
 
   return (
     <SheetsListClient
-      initialSheets={sheets || []}
+      initialSheets={(sheets || []).map(withValidatedFilters)}
       user={{ id: user.id, email: user.email }}
     />
   );

@@ -61,9 +61,14 @@ export function calculateStreak(
     const solvedCount = set.items.filter((item) => item.solved_at !== null).length;
 
     totalProblemsSolved += solvedCount;
+    // Several sets can share a date (one per sheet in the social views). A date is
+    // complete if ANY of its sets is complete; never let a later set overwrite an earlier
+    // one (that made the result depend on database row order). One sheet has at most one
+    // set per date (unique (sheet_id, set_date)), so per-sheet streaks are unchanged.
+    const prev = setMap.get(set.set_date);
     setMap.set(set.set_date, {
-      complete: allSolved,
-      solvedCount,
+      complete: (prev?.complete ?? false) || allSolved,
+      solvedCount: (prev?.solvedCount ?? 0) + solvedCount,
     });
   }
 

@@ -3,7 +3,7 @@ import { buildAnalyzerResponse } from "../lib/providers/codeforces/classify";
 import { FoldState } from "../lib/providers/codeforces/fold";
 import { NormalizedContest, NormalizedProblem } from "../lib/providers/types";
 
-describe("buildAnalyzerResponse pure classification (spec 2.2, 19.3 & decisions)", () => {
+describe("buildAnalyzerResponse pure classification", () => {
   const contests: NormalizedContest[] = [
     {
       id: "cf:1900",

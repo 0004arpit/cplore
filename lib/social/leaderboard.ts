@@ -1,3 +1,6 @@
+import { calculateStreak, SheetDailySetState } from "@/lib/sheets/streak";
+import { getLocalDate } from "@/lib/sheets/timezone";
+
 /**
  * Pure Leaderboard & Privacy Filter Engine.
  *
@@ -99,4 +102,24 @@ export function filterOptInFriends(
 
     return true;
   });
+}
+
+/**
+ * Current/longest streak per user, with "today" taken in EACH user's profile
+ * timezone (it was UTC for everyone, which mis-dated users east or west of UTC for part of
+ * the day). Sets from all of a user's sheets are OR-merged per date by calculateStreak.
+ */
+export function computeUserStreaks(
+  userIds: string[],
+  setsByUser: Map<string, SheetDailySetState[]>,
+  timezoneByUser: Map<string, string>,
+  now: Date
+): Map<string, { current: number; longest: number }> {
+  const out = new Map<string, { current: number; longest: number }>();
+  for (const uid of userIds) {
+    const todayStr = getLocalDate(now, timezoneByUser.get(uid) || "UTC");
+    const stats = calculateStreak(setsByUser.get(uid) || [], todayStr);
+    out.set(uid, { current: stats.currentStreak, longest: stats.longestStreak });
+  }
+  return out;
 }

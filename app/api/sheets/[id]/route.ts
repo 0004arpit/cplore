@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
+import { parsePositiveIntParam } from "@/lib/params";
 import { createClient } from "@/lib/supabase/server";
 import { isSheetsEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
-import { sheetUpdateSchema } from "@/lib/sheets/schemas";
+import { sheetUpdateSchema, withValidatedFilters } from "@/lib/sheets/schemas";
 import { calculateStreak, SheetDailySetState } from "@/lib/sheets/streak";
 import { getLocalDate } from "@/lib/sheets/timezone";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
@@ -18,8 +19,8 @@ export async function GET(
 
   try {
     const { id } = await params;
-    const sheetId = parseInt(id, 10);
-    if (isNaN(sheetId)) {
+    const sheetId = parsePositiveIntParam(id);
+    if (sheetId === null) {
       return NextResponse.json({ error: "Invalid sheet ID" }, { status: 400 });
     }
 
@@ -32,7 +33,7 @@ export async function GET(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:${sheetId}:get`, 60, 60);
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:get`, 60, 60);
     if (!rl.success) {
       return rateLimitResponse(rl.reset);
     }
@@ -86,7 +87,7 @@ export async function GET(
     const streak = calculateStreak(dailySetStates, todayStr);
 
     return NextResponse.json({
-      sheet,
+      sheet: withValidatedFilters(sheet),
       sets: sets || [],
       streak,
       todayStr,
@@ -110,8 +111,8 @@ export async function PUT(
 
   try {
     const { id } = await params;
-    const sheetId = parseInt(id, 10);
-    if (isNaN(sheetId)) {
+    const sheetId = parsePositiveIntParam(id);
+    if (sheetId === null) {
       return NextResponse.json({ error: "Invalid sheet ID" }, { status: 400 });
     }
 
@@ -124,7 +125,7 @@ export async function PUT(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:${sheetId}:put`, 30, 60);
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:put`, 30, 60);
     if (!rl.success) {
       return rateLimitResponse(rl.reset);
     }
@@ -178,8 +179,8 @@ export async function DELETE(
 
   try {
     const { id } = await params;
-    const sheetId = parseInt(id, 10);
-    if (isNaN(sheetId)) {
+    const sheetId = parsePositiveIntParam(id);
+    if (sheetId === null) {
       return NextResponse.json({ error: "Invalid sheet ID" }, { status: 400 });
     }
 
@@ -192,7 +193,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:${sheetId}:delete`, 20, 60);
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:delete`, 20, 60);
     if (!rl.success) {
       return rateLimitResponse(rl.reset);
     }

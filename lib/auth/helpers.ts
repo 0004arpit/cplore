@@ -61,8 +61,10 @@ export function isRecentSignIn(
 }
 
 /**
- * Resolves the canonical origin of the request, respecting NEXT_PUBLIC_SITE_URL in production
- * or reverse-proxy edge headers (x-forwarded-host, x-forwarded-proto).
+ * Resolves the canonical origin of the request.
+ * Always prefers NEXT_PUBLIC_SITE_URL if configured.
+ * Strictly gates X-Forwarded-Host to trusted platforms (Vercel) to prevent host header poisoning.
+ * Outside trusted platforms, strictly returns new URL(request.url).origin.
  */
 export function getCanonicalOrigin(request: Request): string {
   if (process.env.NEXT_PUBLIC_SITE_URL) {
@@ -70,17 +72,23 @@ export function getCanonicalOrigin(request: Request): string {
       const siteUrl = new URL(process.env.NEXT_PUBLIC_SITE_URL);
       return siteUrl.origin;
     } catch {
-      // Fall through to headers if invalid URL
+      // Fall through to request origin if invalid URL
     }
   }
 
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+  const isVercel = Boolean(process.env.VERCEL) || process.env.VERCEL === "1";
 
-  if (forwardedHost) {
-    const host = forwardedHost.split(",")[0].trim();
-    if (/^[a-zA-Z0-9.\-:]+$/.test(host)) {
-      return `${forwardedProto}://${host}`;
+  if (isVercel) {
+    const forwardedHost = request.headers.get("x-forwarded-host");
+    const rawProto = request.headers.get("x-forwarded-proto") || "https";
+    const forwardedProto =
+      rawProto === "http" || rawProto === "https" ? rawProto : "https";
+
+    if (forwardedHost) {
+      const host = forwardedHost.split(",")[0].trim();
+      if (/^[a-zA-Z0-9.\-:]+$/.test(host)) {
+        return `${forwardedProto}://${host}`;
+      }
     }
   }
 
@@ -143,3 +151,6 @@ export function verifyCsrfOrigin(request: Request): NextResponse | null {
 
   return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 }
+
+export { getSafeAuthErrorMessage } from "./error-messages";
+

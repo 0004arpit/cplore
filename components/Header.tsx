@@ -3,6 +3,7 @@
 import React, { useRef, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ThemeToggle } from "./ThemeToggle";
+import { getSafeAuthErrorMessage } from "@/lib/auth/error-messages";
 
 export interface HeaderProfile {
   rating: number | null;
@@ -59,14 +60,7 @@ export function Header({
       const params = new URLSearchParams(window.location.search);
       const err = params.get("error");
       if (err) {
-        const errorMessages: Record<string, string> = {
-          access_denied: "Google sign-in was cancelled or access was denied. If testing, please ensure your email is added to the Google OAuth consent test users.",
-          auth_exchange_failed: "Could not complete sign-in. Your session code may have expired. Please try again.",
-          missing_code: "Sign-in could not be completed because no authorization code was received.",
-          auth_error: "Authentication service error. Please try again shortly.",
-          auth_callback_error: "An unexpected error occurred during sign-in. Please try again.",
-        };
-        setAuthError(errorMessages[err] || `Authentication error (${err}). Please try again.`);
+        setAuthError(getSafeAuthErrorMessage(err));
       }
     }
   }, []);

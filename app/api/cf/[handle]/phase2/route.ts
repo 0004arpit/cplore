@@ -12,5 +12,11 @@ export async function GET(
   const ip = getClientIp(request.headers);
 
   const result = await fetchAnalyzerPhase2(handle, undefined, ip);
+  if (!result.success && result.status === 429) {
+    return NextResponse.json(result, { status: 429, headers: { "Retry-After": "60" } });
+  }
+  if (!result.success && result.status === 503) {
+    return NextResponse.json(result, { status: 503 });
+  }
   return NextResponse.json(result);
 }

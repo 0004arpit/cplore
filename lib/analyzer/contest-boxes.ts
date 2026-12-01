@@ -10,7 +10,7 @@ export interface ProblemGroup {
 }
 
 /**
- * Natural index ordering ( / A6):
+ * Natural index ordering:
  * Sorts problem indices alphabetically by letter prefix, then numerically by suffix:
  * A -> B1 -> B2 -> C -> D1 -> D2 -> E.
  * For irregular indices, falls back to catalogue position, then name, then raw index,
@@ -104,7 +104,7 @@ export interface ContestSortKeys {
 }
 
 /**
- * Computes sorting keys for a contest based on unsolved problems (A6).
+ * Computes sorting keys for a contest based on unsolved problems.
  * Unrated problems count as +Infinity for rating keys.
  * "Has unsolved" is defined strictly by unsolvedCount > 0.
  */
@@ -127,7 +127,7 @@ export function computeContestUnsolvedKeys(
 
     if (isUnsolved) {
       unsolvedCount++;
-      const r = p.r ?? Infinity; // Unrated = +Infinity ( / A6)
+      const r = p.r ?? Infinity; // Unrated = +Infinity
       if (r < lowKey) lowKey = r;
       if (r > highKey) highKey = r;
     }
@@ -142,7 +142,7 @@ export function computeContestUnsolvedKeys(
 }
 
 /**
- * Maps a division string to its index in the canonical DIVISION_ORDER array (A6).
+ * Maps a division string to its index in the canonical DIVISION_ORDER array.
  */
 export function getDivisionOrder(div: string | null): number {
   if (!div) return DIVISION_ORDER.indexOf("other");
@@ -164,7 +164,7 @@ function tieBreak(a: CompactContest, b: CompactContest): number {
 }
 
 /**
- * Sorts compact contests according to the 6 supported sort fields ( / A6).
+ * Sorts compact contests according to the 6 supported sort fields.
  * Contests with unsolvedCount == 0 sort strictly last in BOTH directions for lowestUnsolved and highestUnsolved.
  */
 export function sortContestRows(
@@ -187,7 +187,7 @@ export function sortContestRows(
       const hasUnsolvedA = keysA.unsolvedCount > 0;
       const hasUnsolvedB = keysB.unsolvedCount > 0;
 
-      // Invariant: Contests with NO matching unsolved problem ALWAYS sort last in BOTH directions (A6)
+      // Invariant: Contests with NO matching unsolved problem ALWAYS sort last in BOTH directions
       if (!hasUnsolvedA && !hasUnsolvedB) return tieBreak(a, b);
       if (!hasUnsolvedA) return 1;
       if (!hasUnsolvedB) return -1;

@@ -6,6 +6,7 @@ import {
   calculateWindowReset,
   retryAcquireLock,
   checkInMemoryRateLimit,
+  sweepExpiredInMemoryKeys,
   getClientIp,
 } from "../lib/ratelimit";
 
@@ -39,7 +40,7 @@ describe("ratelimit pure logic", () => {
   });
 });
 
-describe("getClientIp (Hardened Platform-Gated Extraction B1 & )", () => {
+describe("getClientIp (Hardened Platform-Gated Extraction)", () => {
   it("when VERCEL is true: prioritizes x-vercel-forwarded-for over x-real-ip and ignores spoofed x-vercel-ip / cf-connecting-ip", () => {
     vi.stubEnv("VERCEL", "1");
     const h = new Headers({
@@ -173,7 +174,7 @@ describe("ratelimit locks and in-memory fallback", () => {
     expect(res2).toBeNull();
   });
 
-  it("strictly enforces cached rate limit boundary of exactly 60 requests per minute (A2)", () => {
+  it("strictly enforces cached rate limit boundary of exactly 60 requests per minute", () => {
     const store = new Map<string, number[]>();
     const key = "192.168.1.1";
     const limit = 60;
@@ -191,7 +192,7 @@ describe("ratelimit locks and in-memory fallback", () => {
     expect(blocked.remaining).toBe(0);
   });
 
-  it("strictly enforces uncached rate limit boundary of exactly 5 requests per minute (A2)", () => {
+  it("strictly enforces uncached rate limit boundary of exactly 5 requests per minute", () => {
     const store = new Map<string, number[]>();
     const key = "192.168.1.2";
     const limit = 5;
@@ -209,7 +210,7 @@ describe("ratelimit locks and in-memory fallback", () => {
     expect(blocked.remaining).toBe(0);
   });
 
-  it("checkIdentifierRateLimit enforces authenticated user limit via in-memory fallback (B4)", async () => {
+  it("checkIdentifierRateLimit enforces authenticated user limit via in-memory fallback", async () => {
     const { checkIdentifierRateLimit } = await import("../lib/ratelimit");
     const userId = "test-user-b4-limits";
     const limit = 3;
@@ -223,5 +224,45 @@ describe("ratelimit locks and in-memory fallback", () => {
     const blocked = await checkIdentifierRateLimit(userId, limit, 60);
     expect(blocked.success).toBe(false);
     expect(blocked.remaining).toBe(0);
+  });
+
+  describe("sweepExpiredInMemoryKeys (Memory Boundedness)", () => {
+    it("deletes entries that have zero active timestamps in the window", () => {
+      const store = new Map<string, number[]>();
+      const now = 100_000;
+      const windowMs = 60_000;
+
+      // Expired: older than 60s
+      store.set("ip-old-1", [now - 70_000]);
+      store.set("ip-old-2", [now - 65_000, now - 61_000]);
+      // Active: within 60s
+      store.set("ip-active", [now - 30_000, now - 10_000]);
+
+      sweepExpiredInMemoryKeys(store, windowMs, now);
+
+      expect(store.has("ip-old-1")).toBe(false);
+      expect(store.has("ip-old-2")).toBe(false);
+      expect(store.has("ip-active")).toBe(true);
+      expect(store.get("ip-active")).toEqual([now - 30_000, now - 10_000]);
+    });
+
+    it("triggers automatic sweep when store size exceeds 1000 items in checkInMemoryRateLimit", () => {
+      const store = new Map<string, number[]>();
+      const now = Date.now();
+      const windowMs = 60_000;
+
+      // Populate 1005 keys that are already expired (older than 60s)
+      for (let i = 0; i < 1005; i++) {
+        store.set(`expired-key-${i}`, [now - 120_000]);
+      }
+      expect(store.size).toBe(1005);
+
+      // Calling checkInMemoryRateLimit should trigger sweep because size > 1000
+      const res = checkInMemoryRateLimit("fresh-key", 10, windowMs, store);
+      expect(res.success).toBe(true);
+      // All 1005 expired keys should have been evicted, leaving only "fresh-key"
+      expect(store.size).toBe(1);
+      expect(store.has("fresh-key")).toBe(true);
+    });
   });
 });

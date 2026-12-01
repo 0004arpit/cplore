@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { parsePositiveIntParam } from "@/lib/params";
 import { createClient } from "@/lib/supabase/server";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { filterPresetSchema } from "@/lib/account/schemas";
@@ -141,8 +142,8 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const presetId = parseInt(idParam, 10);
-    if (Number.isNaN(presetId)) {
+    const presetId = parsePositiveIntParam(idParam);
+    if (presetId === null) {
       return NextResponse.json(
         { error: "Invalid preset ID format" },
         { status: 400 }

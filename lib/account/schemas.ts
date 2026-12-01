@@ -3,8 +3,19 @@ import { z } from "zod";
 export const problemStatusEnum = z.enum(["todo", "done", "skipped"]);
 export type ProblemNoteStatus = z.infer<typeof problemStatusEnum>;
 
+/**
+ * Canonical problem id, e.g. "cf:1850:C1" (platform:contest:index).
+ * Bounded length + format: an unbounded id let one account store
+ * arbitrarily large keys. Platform-neutral on purpose.
+ */
+export const PROBLEM_ID_REGEX = /^[a-z]{1,16}:[A-Za-z0-9_-]{1,24}:[A-Za-z0-9]{1,8}$/;
+
 export const problemNoteSchema = z.object({
-  problem_id: z.string().min(1, "Problem ID is required"),
+  problem_id: z
+    .string()
+    .min(1, "Problem ID is required")
+    .max(64, "Problem ID must be at most 64 characters")
+    .regex(PROBLEM_ID_REGEX, "Invalid problem ID format"),
   status: problemStatusEnum.nullable().optional(),
   note: z
     .string()
@@ -44,6 +55,36 @@ export const VALID_DIVISIONS = [
   "other",
 ] as const;
 
+let supportedTimeZones: Set<string> | null = null;
+
+function getSupportedTimeZones(): Set<string> | null {
+  if (supportedTimeZones) return supportedTimeZones;
+  if (typeof Intl.supportedValuesOf !== "function") return null;
+  supportedTimeZones = new Set(Intl.supportedValuesOf("timeZone"));
+  return supportedTimeZones;
+}
+
+/**
+ * Only real IANA zone names. Offset strings such as "+05:30" or "UTC+5" are rejected:
+ * JS reads "+05:30" as UTC+05:30 while Postgres reads it as a POSIX zone with the sign
+ * inverted, so the two sides would disagree about "today". Aliases are accepted through
+ * their ICU canonical name (e.g. "Asia/Kolkata" -> "Asia/Calcutta"; "UTC" is not in
+ * Intl.supportedValuesOf, so it is allowed explicitly). Migration 0013 applies the matching
+ * rule in Postgres (pg_timezone_names).
+ */
+export function isIanaTimeZone(tz: string): boolean {
+  if (/^[+-]/.test(tz) || /^(utc|gmt)\s*[+-]/i.test(tz)) return false;
+  let resolved: string;
+  try {
+    resolved = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
+  } catch {
+    return false;
+  }
+  if (resolved === "UTC") return true;
+  const supported = getSupportedTimeZones();
+  return supported ? supported.has(resolved) : true;
+}
+
 export const profileUpdateSchema = z.object({
   display_name: z
     .string()
@@ -54,17 +95,7 @@ export const profileUpdateSchema = z.object({
     .string()
     .min(1, "Timezone is required")
     .max(64, "Timezone must be at most 64 characters")
-    .refine(
-      (tz) => {
-        try {
-          Intl.DateTimeFormat(undefined, { timeZone: tz });
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { message: "Invalid IANA timezone" }
-    )
+    .refine(isIanaTimeZone, { message: "Invalid IANA timezone" })
     .optional(),
   alerts_enabled: z.boolean().optional(),
   alert_hour: z.number().int().min(0).max(23).optional(),

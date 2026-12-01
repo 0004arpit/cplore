@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PERMISSIONS_POLICY, HSTS_VALUE } from "@/lib/security-headers";
 
 export function middleware(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
@@ -15,7 +16,7 @@ export function middleware(request: NextRequest) {
     style-src 'self' 'unsafe-inline';
     img-src 'self' blob: data: https://userpic.codeforces.org https://*.codeforces.org https://*.codeforces.com https://*.googleusercontent.com;
     font-src 'self';
-    connect-src 'self' https://codeforces.com https://*.supabase.co;
+    connect-src 'self' https://codeforces.com ${process.env.NEXT_PUBLIC_SUPABASE_URL || "https://*.supabase.co"};
     object-src 'none';
     base-uri 'self';
     form-action 'self';
@@ -37,11 +38,9 @@ export function middleware(request: NextRequest) {
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Permissions-Policy", PERMISSIONS_POLICY);
   if (isHttps) {
-    response.headers.set(
-      "Strict-Transport-Security",
-      "max-age=63072000; includeSubDomains; preload"
-    );
+    response.headers.set("Strict-Transport-Security", HSTS_VALUE);
   }
 
   return response;

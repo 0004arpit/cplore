@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
+import { parsePositiveIntParam } from "@/lib/params";
 import { createClient } from "@/lib/supabase/server";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { isSheetsEnabled } from "@/lib/flags";
 import { verifyCsrfOrigin } from "@/lib/auth/helpers";
 import { verifyDailySetSolves } from "@/lib/sheets/service";
-import { CodeforcesUnavailableError } from "@/lib/providers/codeforces/client";
+import { mapSheetActionError } from "@/lib/sheets/errors";
 import { checkIdentifierRateLimit } from "@/lib/ratelimit";
 import { internalErrorResponse, rateLimitResponse } from "@/lib/security";
+
+// A cold refresh fetches the full user.status history (up to ~50 s Phase 1 deadline).
+export const maxDuration = 60;
 
 export async function POST(
   request: Request,
@@ -21,8 +25,8 @@ export async function POST(
 
   try {
     const { id } = await params;
-    const sheetId = parseInt(id, 10);
-    if (isNaN(sheetId)) {
+    const sheetId = parsePositiveIntParam(id);
+    if (sheetId === null) {
       return NextResponse.json({ error: "Invalid sheet ID" }, { status: 400 });
     }
 
@@ -35,30 +39,20 @@ export async function POST(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:${sheetId}:verify`, 30, 60);
+    const rl = await checkIdentifierRateLimit(`user:${user.id}:sheet:verify`, 30, 60);
     if (!rl.success) {
       return rateLimitResponse(rl.reset);
     }
 
     const admin = getAdminClient();
-
-    try {
-      const result = await verifyDailySetSolves(admin, sheetId, user.id);
-      return NextResponse.json(result);
-    } catch (err) {
-      if (err instanceof CodeforcesUnavailableError) {
-        return NextResponse.json(
-          { error: "Codeforces is currently unavailable. Please try again shortly." },
-          { status: 503 }
-        );
-      }
-      throw err;
+    const result = await verifyDailySetSolves(admin, sheetId, user.id);
+    return NextResponse.json(result);
+  } catch (err) {
+    const mapped = mapSheetActionError(err, "verify");
+    if (mapped) {
+      return NextResponse.json(mapped.body, { status: mapped.status, headers: mapped.headers });
     }
-  } catch (err: any) {
-    console.error("Sheet verify POST route error:", err);
-    if (err.message?.includes("No active daily set")) {
-      return NextResponse.json({ error: err.message }, { status: 404 });
-    }
+    console.error("Sheet verify POST route error:", err instanceof Error ? err.message : String(err));
     return internalErrorResponse();
   }
 }

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { ServerLRUCache } from "../lib/analyzer/lru";
 import { AnalyzerResponse } from "../lib/providers/codeforces/classify";
 
-describe("Server LRU Cache (A3 & )", () => {
+describe("Server LRU Cache", () => {
   const dummyResponse: AnalyzerResponse = {
     handle: "tourist",
     display: "tourist",

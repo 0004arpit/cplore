@@ -1,4 +1,5 @@
 import { acquireGlobalThrottle } from "@/lib/ratelimit";
+import { isCodeforcesEnabled } from "@/lib/flags";
 
 export class CodeforcesUnavailableError extends Error {
   readonly code = "codeforces_unavailable";
@@ -7,6 +8,19 @@ export class CodeforcesUnavailableError extends Error {
   constructor(message = "Codeforces is not responding.") {
     super(message);
     this.name = "CodeforcesUnavailableError";
+  }
+}
+
+export const CODEFORCES_DISABLED_MESSAGE = "Codeforces support is temporarily turned off.";
+
+/**
+ * PLATFORM_CODEFORCES=off. A CodeforcesUnavailableError subclass, so every
+ * existing 503 mapping applies; it is thrown before any network call and never retried.
+ */
+export class CodeforcesDisabledError extends CodeforcesUnavailableError {
+  constructor(message = CODEFORCES_DISABLED_MESSAGE) {
+    super(message);
+    this.name = "CodeforcesDisabledError";
   }
 }
 
@@ -29,13 +43,20 @@ export interface ClassifiedError {
 }
 
 /**
- * Pure function to classify errors per Phase 1 spec & Task 3 requirements:
+ * Pure function to classify errors:
  * - Codeforces failures after retry (CodeforcesUnavailableError) -> 503 codeforces_unavailable
  * - Deadline / timeout aborts -> 503 codeforces_unavailable
  * - User not found (CodeforcesUserNotFoundError) -> 404 not_found
  * - Any internal/database/environment error -> 500 server_error ("Something went wrong.")
  */
 export function classifyApiError(err: unknown): ClassifiedError {
+  if (err instanceof CodeforcesDisabledError) {
+    return {
+      status: 503,
+      body: { error: "codeforces_unavailable", message: CODEFORCES_DISABLED_MESSAGE },
+    };
+  }
+
   if (err instanceof CodeforcesUnavailableError) {
     return {
       status: 503,
@@ -56,7 +77,7 @@ export function classifyApiError(err: unknown): ClassifiedError {
     };
   }
 
-  // 50-second deadline abort per owner decision d
+  // 50-second deadline abort
   if (
     (err instanceof DOMException && err.name === "AbortError") ||
     (err instanceof Error && err.name === "AbortError")
@@ -97,6 +118,20 @@ export interface CfFetchOptions {
   signal?: AbortSignal;
   throttleFn?: () => Promise<boolean>;
   skipThrottle?: boolean;
+  /** Per-attempt timeout covering headers and body. */
+  timeoutMs?: number;
+}
+
+/**
+ * No Codeforces request may hang a function. Two attempts plus the retry delay and
+ * a full throttle wait (10 s) stay inside the 60 s maxDuration.
+ */
+export const CF_ATTEMPT_TIMEOUT_MS = 20_000;
+
+/** The caller's deadline (if any) combined with this attempt's timeout. */
+export function buildAttemptSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
 }
 
 /**
@@ -119,6 +154,11 @@ export async function cfFetch<T>(
     throw new Error(`SSRF guard blocked request to invalid host: ${parsedUrl.hostname}`);
   }
 
+  // Kill-switch chokepoint: no outbound Codeforces request while PLATFORM_CODEFORCES=off.
+  if (!isCodeforcesEnabled()) {
+    throw new CodeforcesDisabledError();
+  }
+
   const fetcher = options?.fetchFn ?? fetch;
   const retryDelay = options?.retryDelayMs ?? 2500;
 
@@ -127,7 +167,7 @@ export async function cfFetch<T>(
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const tThrottleStart = performance.now();
-      // Enforce global throttle before every outbound Codeforces request (spec 15.4 & C2)
+      // Enforce global throttle before every outbound Codeforces request
       if (!options?.skipThrottle) {
         const throttleAcquirer = options?.throttleFn ?? acquireGlobalThrottle;
         const acquired = await throttleAcquirer();
@@ -146,8 +186,10 @@ export async function cfFetch<T>(
       console.log(`[CF_REQ_HEADERS]`, JSON.stringify(requestHeaders));
 
       const tFetchStart = performance.now();
+      // A timeout (TimeoutError) is retried once like any other failure; the caller's own
+      // deadline abort (AbortError) is not retried (see the catch below).
       const response = await fetcher(url, {
-        signal: options?.signal,
+        signal: buildAttemptSignal(options?.signal, options?.timeoutMs ?? CF_ATTEMPT_TIMEOUT_MS),
         headers: requestHeaders,
       });
       const ttfbMs = Math.round(performance.now() - tFetchStart);

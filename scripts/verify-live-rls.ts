@@ -1,6 +1,6 @@
 /**
  * Live Database RLS & Ownership Verification Script
- * Validates Track A: A4 (Two-user RLS), A5 (claim_handle), and A6 (Account Deletion)
+ * Validates two-user RLS, claim_handle, and account deletion
  * against DEV Supabase without mock bypasses.
  */
 import { getAdminClient } from "../lib/supabase/admin";
@@ -61,7 +61,7 @@ async function main() {
     const clientAnon = createClient(url, anonKey, { auth: { persistSession: false } });
 
     // -------------------------------------------------------------
-    // A4.1: Profiles RLS Isolation
+    // Profiles RLS Isolation
     // -------------------------------------------------------------
     // User A can read their own profile
     const { data: profA } = await clientA.from("profiles").select("*").eq("id", userA.id).maybeSingle();
@@ -80,7 +80,7 @@ async function main() {
     record("User A cannot update User B profile", !updatedBProfile || updatedBProfile.length === 0);
 
     // -------------------------------------------------------------
-    // A4.2: Problem Notes RLS Isolation
+    // Problem Notes RLS Isolation
     // -------------------------------------------------------------
     // User B creates a note
     const { error: noteBInsertErr } = await clientB.from("problem_notes").insert({
@@ -121,7 +121,7 @@ async function main() {
     record("User A cannot insert problem note for User B (with check violation)", spoofNoteErr !== null);
 
     // -------------------------------------------------------------
-    // A4.3: Filter Presets RLS Isolation
+    // Filter Presets RLS Isolation
     // -------------------------------------------------------------
     const { data: presetBInsert, error: presetBInsertErr } = await clientB
       .from("filter_presets")
@@ -149,7 +149,7 @@ async function main() {
     record("User A cannot insert filter preset for User B", spoofPresetErr !== null);
 
     // -------------------------------------------------------------
-    // A4.4: Telegram Links & Stats RLS Isolation
+    // Telegram Links & Stats RLS Isolation
     // -------------------------------------------------------------
     // Admin inserts a telegram link for User B
     const { error: tgInsertErr } = await admin.from("telegram_links").insert({
@@ -167,7 +167,7 @@ async function main() {
     record("User A cannot delete User B telegram link", !deletedTg || deletedTg.length === 0);
 
     // -------------------------------------------------------------
-    // A4.5: Server-Only Tables Denied to Authenticated Clients & Anon
+    // Server-Only Tables Denied to Authenticated Clients & Anon
     // -------------------------------------------------------------
     const serverOnlyTables = [
       "handle_challenges",
@@ -194,7 +194,7 @@ async function main() {
     }
 
     // -------------------------------------------------------------
-    // A4.6: Forbidden Profile Columns Not Updatable
+    // Forbidden Profile Columns Not Updatable
     // -------------------------------------------------------------
     // profiles_update grant only permits: display_name, timezone, alerts_enabled, alert_hour, alert_one_hour_before, alert_divisions
     // Attempting to update 'id' must fail with permission denied (42501)
@@ -216,7 +216,7 @@ async function main() {
     record("Client can update permitted columns on profiles", permittedUpdateErr === null);
 
     // -------------------------------------------------------------
-    // A4.7: Direct Invocations of claim_handle and handle_new_user Denied
+    // Direct Invocations of claim_handle and handle_new_user Denied
     // -------------------------------------------------------------
     const { error: rpcClaimErr } = await clientA.rpc("claim_handle", {
       p_user: userA.id,
@@ -238,7 +238,7 @@ async function main() {
     );
 
     // -------------------------------------------------------------
-    // A4.8: Row Caps: 30 Presets Cap (31st Fails)
+    // Row Caps: 30 Presets Cap (31st Fails)
     // -------------------------------------------------------------
     const bulkPresets = [];
     for (let i = 1; i <= 30; i++) {
@@ -264,7 +264,7 @@ async function main() {
     );
 
     // -------------------------------------------------------------
-    // A4.9: Anon Public Reads
+    // Anon Public Reads
     // -------------------------------------------------------------
     const { data: anonContests, error: anonContestsErr } = await clientAnon.from("contests").select("id").limit(1);
     record("Anon can read contests table", anonContestsErr === null && Array.isArray(anonContests));
@@ -279,7 +279,7 @@ async function main() {
     );
 
     // -------------------------------------------------------------
-    // A5: claim_handle Tests
+    // claim_handle Tests
     // -------------------------------------------------------------
     const testHandle = `live_claim_${timestamp % 100000}`;
 
@@ -381,7 +381,7 @@ async function main() {
     );
 
     // -------------------------------------------------------------
-    // A6: Account Deletion Cascades Cleanly
+    // Account Deletion Cascades Cleanly
     // -------------------------------------------------------------
     // Ensure User A has rows in profiles, linked_handles, problem_notes, filter_presets, telegram_links
     await admin.from("problem_notes").insert({

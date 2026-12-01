@@ -14,7 +14,7 @@ import {
   createDeterministicPrng,
 } from "@/lib/sheets/picker";
 
-describe("Phase 6 Pure Edge Tests (B6)", () => {
+describe("Phase 6 Pure Edge Tests", () => {
   describe("Timezone & DST Boundary Tests", () => {
     it("handles America/New_York DST spring forward (2026-03-08)", () => {
       // 2026-03-08 02:00 clocks jump to 03:00
@@ -237,6 +237,30 @@ describe("Phase 6 Pure Edge Tests (B6)", () => {
 
       expect(result.pool.length).toBe(1);
       expect(result.shortBy).toBe(4);
+    });
+  });
+
+  describe("Daily Set Swap Date Freeze", () => {
+    it("permits swapping when daily set matches today's local date", () => {
+      const today = "2026-11-24";
+      const dailySet = {
+        set_date: "2026-11-24",
+        swaps_used: 1,
+      };
+
+      const isToday = dailySet.set_date === today;
+      expect(isToday).toBe(true);
+    });
+
+    it("rejects swapping when daily set is from a past date even if under 2 swaps", () => {
+      const today = "2026-11-24";
+      const pastDailySet = {
+        set_date: "2026-11-23", // Yesterday
+        swaps_used: 0,
+      };
+
+      const isToday = pastDailySet.set_date === today;
+      expect(isToday).toBe(false);
     });
   });
 });

@@ -130,12 +130,15 @@ export async function fetchExistingContests(
       supabase
         .from("contests")
         .select("id, platform, name, type, division, phase, start_time, duration_seconds, url, revision, updated_at")
+        .order("id", { ascending: true }) // offset paging needs a stable order
         .range(i, i + CHUNK - 1)
     );
   }
 
   const results = await Promise.all(queries);
   for (const res of results) {
+    // A missing page would make existing rows look new (and reset their canonical_id).
+    if (res.error) throw new Error(`Failed to load existing contests: ${res.error.message}`);
     if (res.data) {
       for (const c of res.data) {
         map.set(c.id, c as NormalizedContest);
@@ -165,12 +168,14 @@ export async function fetchExistingProblems(
       supabase
         .from("problems")
         .select("id, platform, contest_id, problem_index, position, name, rating, tags, solved_count, contest_start, division, canonical_id, url, updated_at")
+        .order("id", { ascending: true }) // offset paging needs a stable order
         .range(i, i + CHUNK - 1)
     );
   }
 
   const results = await Promise.all(queries);
   for (const res of results) {
+    if (res.error) throw new Error(`Failed to load existing problems: ${res.error.message}`);
     if (res.data) {
       for (const p of res.data) {
         map.set(p.id, p as NormalizedProblem);
@@ -246,7 +251,7 @@ export async function syncCatalog(
     if (!p.contestId) continue;
     const contest = contestMap.get(p.contestId);
     if (!contest) {
-      // Missing contest is skipped, not fatal per spec
+      // Missing contest is skipped, not fatal
       continue;
     }
 
@@ -338,7 +343,7 @@ export async function syncCatalog(
 
   // 6. Record run in sync_state
   const now = new Date().toISOString();
-  await supabase.from("sync_state").upsert({
+  const { error: syncStateErr } = await supabase.from("sync_state").upsert({
     key: "cf_catalog_last_run",
     value: {
       contests: rawContests.length,
@@ -349,6 +354,10 @@ export async function syncCatalog(
     },
     updated_at: now,
   });
+  if (syncStateErr) {
+    // The catalogue itself is synced; only the run record (and catalogue version) is stale.
+    console.error("sync_state upsert failed:", syncStateErr.message);
+  }
 
   return {
     contestsSynced: rawContests.length,

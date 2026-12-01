@@ -1,7 +1,7 @@
 import React from "react";
 
 /**
- * Shared footer on every page (spec 0 & locked rule):
+ * Shared footer on every page:
  * "CpLore is not affiliated with Codeforces."
  */
 export function Footer() {

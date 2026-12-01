@@ -20,8 +20,76 @@ import {
   buildNotificationSentKey,
 } from "@/lib/telegram/schedule";
 import { sendTelegramMessage } from "@/lib/telegram/client";
+import { fetchAllPages } from "@/lib/supabase/paging";
+import { isCodeforcesEnabled } from "@/lib/flags";
+
+interface AlertProfileRow {
+  id: string;
+  timezone: string | null;
+  alert_hour: number | null;
+  alert_one_hour_before: boolean | null;
+  alert_divisions: string[] | null;
+  alerts_enabled: boolean;
+}
+
+interface TelegramLinkRow {
+  user_id: string;
+  chat_id: number | string | null;
+}
+
+interface SentRow {
+  user_id: string;
+  contest_id: string;
+  kind: string;
+  contest_revision: number | null;
+}
 
 export const maxDuration = 60;
+
+/**
+ * Housekeeping: delete expired handle_challenges and telegram_link_tokens, and
+ * notifications_sent rows older than 60 days. Runs on every tick, even with Codeforces off.
+ */
+async function runHousekeeping(admin: ReturnType<typeof getAdminClient>): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+  const tasks: Array<[string, PromiseLike<{ error: { message: string } | null }>]> = [
+    ["handle_challenges", admin.from("handle_challenges").delete().lt("expires_at", nowIso)],
+    ["telegram_link_tokens", admin.from("telegram_link_tokens").delete().lt("expires_at", nowIso)],
+    ["notifications_sent", admin.from("notifications_sent").delete().lt("sent_at", sixtyDaysAgo)],
+  ];
+  const results = await Promise.allSettled(tasks.map(([, t]) => t));
+  results.forEach((r, i) => {
+    // Housekeeping never fails the tick, but failures are no longer silent.
+    const msg = r.status === "rejected" ? String(r.reason) : r.value.error?.message;
+    if (msg) console.error(`Housekeeping delete on ${tasks[i][0]} failed:`, msg);
+  });
+}
+
+/** Records a sent alert. The message is already out, so a failure is logged, not thrown. */
+async function recordSent(
+  admin: ReturnType<typeof getAdminClient>,
+  row: { user_id: string; contest_id: string; kind: "digest" | "one_hour"; contest_revision: number }
+): Promise<void> {
+  const { error } = await admin
+    .from("notifications_sent")
+    .upsert(
+      { ...row, sent_at: new Date().toISOString() },
+      { onConflict: "user_id,contest_id,kind,contest_revision" }
+    );
+  if (error) {
+    console.error("notifications_sent upsert failed (possible duplicate next tick):", error.message);
+  }
+}
+
+/** Telegram 403: the user blocked the bot, so alerts are switched off. */
+async function disableAlertsForBlockedUser(
+  admin: ReturnType<typeof getAdminClient>,
+  userId: string
+): Promise<void> {
+  const { error } = await admin.from("profiles").update({ alerts_enabled: false }).eq("id", userId);
+  if (error) console.error("Disable alerts for blocked bot user failed:", error.message);
+}
 
 export async function POST(request: NextRequest) {
   // 1. Verify bearer secret
@@ -34,6 +102,17 @@ export async function POST(request: NextRequest) {
 
   try {
     const admin = getAdminClient();
+
+    // Kill-switch: no Codeforces sync and no Codeforces contest alerts
+    // while PLATFORM_CODEFORCES=off; housekeeping still runs.
+    if (!isCodeforcesEnabled()) {
+      await runHousekeeping(admin);
+      return NextResponse.json({
+        status: "ok",
+        codeforces: "disabled",
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     // 2. Fetch contest.list (gym=false) & existing contests concurrently
     const [rawContests, existingContests] = await Promise.all([
@@ -69,7 +148,7 @@ export async function POST(request: NextRequest) {
     const CHUNK_SIZE = 1000;
     for (let i = 0; i < contestsToUpsert.length; i += CHUNK_SIZE) {
       const chunk = contestsToUpsert.slice(i, i + CHUNK_SIZE);
-      await admin.from("contests").upsert(
+      const { error: contestsErr } = await admin.from("contests").upsert(
         chunk.map((c) => ({
           id: c.id,
           platform: c.platform,
@@ -83,6 +162,11 @@ export async function POST(request: NextRequest) {
         })),
         { onConflict: "id" }
       );
+      if (contestsErr) {
+        // Logged, not thrown. Alerts then use rows from the previous tick (at most
+        // 15 minutes old) and housekeeping still runs.
+        console.error(`contests upsert failed (chunk ${i}):`, contestsErr.message);
+      }
     }
 
     // 3. Check if any contest FINISHED within last 14 days has ZERO problems
@@ -125,28 +209,15 @@ export async function POST(request: NextRequest) {
     }
 
     // Recompute canonical ids
-    await admin.rpc("recompute_canonical_ids");
+    const { error: canonErr } = await admin.rpc("recompute_canonical_ids");
+    if (canonErr) console.error("recompute_canonical_ids failed:", canonErr.message);
 
-    // 4. Alert step (Phase 5, only when TELEGRAM_BOT_TOKEN exists)-13.2
+    // 4. Alert step (Phase 5, only when TELEGRAM_BOT_TOKEN exists)
     if (process.env.TELEGRAM_BOT_TOKEN) {
-      const [contestsRes, profilesRes, linksRes, sentRes] = await Promise.all([
-        admin
-          .from("contests")
-          .select("id, name, division, start_time, duration_seconds, phase, revision")
-          .eq("phase", "BEFORE"),
-        admin
-          .from("profiles")
-          .select("id, timezone, alert_hour, alert_one_hour_before, alert_divisions, alerts_enabled")
-          .eq("alerts_enabled", true),
-        admin.from("telegram_links").select("user_id, chat_id"),
-        admin
-          .from("notifications_sent")
-          .select("user_id, contest_id, kind, contest_revision")
-          .gte(
-            "sent_at",
-            new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
-          ),
-      ]);
+      const contestsRes = await admin
+        .from("contests")
+        .select("id, name, division, start_time, duration_seconds, phase, revision")
+        .eq("phase", "BEFORE");
 
       const upcomingContests: ContestItem[] = (contestsRes.data || []).map(
         (c) => ({
@@ -159,16 +230,65 @@ export async function POST(request: NextRequest) {
           revision: c.revision ?? 0,
         })
       );
+      const upcomingIds = upcomingContests.map((c) => c.id);
+
+      // PostgREST returns at most 1000 rows per request. Load every row we need with
+      // ordered .range() paging, and only the dedup rows for the upcoming contests, so a
+      // truncated list can never make an already-sent alert look unsent.
+      let alertData: {
+        profiles: AlertProfileRow[];
+        links: TelegramLinkRow[];
+        sent: SentRow[];
+      } | null = null;
+      try {
+        const [profiles, links, sent] = await Promise.all([
+          fetchAllPages<AlertProfileRow>((from, to) =>
+            admin
+              .from("profiles")
+              .select("id, timezone, alert_hour, alert_one_hour_before, alert_divisions, alerts_enabled")
+              .eq("alerts_enabled", true)
+              .order("id", { ascending: true })
+              .range(from, to)
+          ),
+          fetchAllPages<TelegramLinkRow>((from, to) =>
+            admin
+              .from("telegram_links")
+              .select("user_id, chat_id")
+              .order("user_id", { ascending: true })
+              .range(from, to)
+          ),
+          upcomingIds.length === 0
+            ? Promise.resolve([] as SentRow[])
+            : fetchAllPages<SentRow>((from, to) =>
+                admin
+                  .from("notifications_sent")
+                  .select("user_id, contest_id, kind, contest_revision")
+                  .in("contest_id", upcomingIds)
+                  .order("user_id", { ascending: true })
+                  .order("contest_id", { ascending: true })
+                  .order("kind", { ascending: true })
+                  .order("contest_revision", { ascending: true })
+                  .range(from, to)
+              ),
+        ]);
+        alertData = { profiles, links, sent };
+      } catch (loadErr) {
+        // Never send without complete dedup data: skip alerts this tick, keep housekeeping.
+        console.error(
+          "Cron tick alert data load failed; alerts skipped this tick:",
+          loadErr instanceof Error ? loadErr.message : String(loadErr)
+        );
+      }
 
       const chatMap = new Map<string, number>();
-      for (const link of linksRes.data || []) {
+      for (const link of alertData?.links || []) {
         if (link.chat_id != null) {
           chatMap.set(link.user_id, Number(link.chat_id));
         }
       }
 
       const sentKeys = new Set<string>();
-      for (const sent of sentRes.data || []) {
+      for (const sent of alertData?.sent || []) {
         sentKeys.add(
           buildNotificationSentKey(
             sent.user_id,
@@ -180,7 +300,7 @@ export async function POST(request: NextRequest) {
       }
 
       const now = new Date();
-      for (const p of profilesRes.data || []) {
+      for (const p of alertData?.profiles || []) {
         const chatId = chatMap.get(p.id);
         if (!chatId) continue;
 
@@ -204,10 +324,7 @@ export async function POST(request: NextRequest) {
           const msg = formatDigestMessage(digestContests, profile.timezone);
           const sendRes = await sendTelegramMessage(chatId, msg);
           if (sendRes.blocked) {
-            await admin
-              .from("profiles")
-              .update({ alerts_enabled: false })
-              .eq("id", p.id);
+            await disableAlertsForBlockedUser(admin, p.id);
             continue;
           } else if (sendRes.ok) {
             for (const c of digestContests) {
@@ -218,16 +335,12 @@ export async function POST(request: NextRequest) {
                 c.revision ?? 0
               );
               sentKeys.add(key);
-              await admin.from("notifications_sent").upsert(
-                {
-                  user_id: p.id,
-                  contest_id: c.id,
-                  kind: "digest",
-                  contest_revision: c.revision ?? 0,
-                  sent_at: new Date().toISOString(),
-                },
-                { onConflict: "user_id,contest_id,kind,contest_revision" }
-              );
+              await recordSent(admin, {
+                user_id: p.id,
+                contest_id: c.id,
+                kind: "digest",
+                contest_revision: c.revision ?? 0,
+              });
             }
           }
           await new Promise((r) => setTimeout(r, 50));
@@ -244,10 +357,7 @@ export async function POST(request: NextRequest) {
           const msg = formatReminderMessage(c, profile.timezone);
           const sendRes = await sendTelegramMessage(chatId, msg);
           if (sendRes.blocked) {
-            await admin
-              .from("profiles")
-              .update({ alerts_enabled: false })
-              .eq("id", p.id);
+            await disableAlertsForBlockedUser(admin, p.id);
             break;
           } else if (sendRes.ok) {
             const key = buildNotificationSentKey(
@@ -257,32 +367,20 @@ export async function POST(request: NextRequest) {
               c.revision ?? 0
             );
             sentKeys.add(key);
-            await admin.from("notifications_sent").upsert(
-              {
-                user_id: p.id,
-                contest_id: c.id,
-                kind: "one_hour",
-                contest_revision: c.revision ?? 0,
-                sent_at: new Date().toISOString(),
-              },
-              { onConflict: "user_id,contest_id,kind,contest_revision" }
-            );
+            await recordSent(admin, {
+              user_id: p.id,
+              contest_id: c.id,
+              kind: "one_hour",
+              contest_revision: c.revision ?? 0,
+            });
           }
           await new Promise((r) => setTimeout(r, 50));
         }
       }
     }
 
-    // 5. Housekeeping: delete expired handle_challenges, telegram_link_tokens, and notifications_sent older than 60 days
-    const nowIso = new Date().toISOString();
-    const sixtyDaysAgo = new Date(
-      Date.now() - 60 * 24 * 60 * 60 * 1000
-    ).toISOString();
-    await Promise.allSettled([
-      admin.from("handle_challenges").delete().lt("expires_at", nowIso),
-      admin.from("telegram_link_tokens").delete().lt("expires_at", nowIso),
-      admin.from("notifications_sent").delete().lt("sent_at", sixtyDaysAgo),
-    ]);
+    // 5. Housekeeping
+    await runHousekeeping(admin);
 
     return NextResponse.json({ status: "ok", timestamp: new Date().toISOString() });
   } catch (err: unknown) {

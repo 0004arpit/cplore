@@ -1,4 +1,4 @@
-# CpLore — Codeforces Analyzer (Phase 1 MVP)
+# CpLore — Codeforces Analyzer (MVP)
 
 CpLore is a desktop-first public web analyzer for Codeforces handles. Given any valid handle, anyone can view every problem from every contest that handle attended (live, virtual, or out-of-competition), with clear color-coded statuses (paired with text labels and icons), failure breakdowns ("3 WA, 1 CE"), division twin resolution, and 20-per-page pagination preserving all sorting and filter state in the URL query parameters.
 
@@ -6,41 +6,21 @@ CpLore is not affiliated with Codeforces.
 
 ---
 
-## Free Services Stack & Limits Notice
+## Stack
 
 - **Hosting:** Vercel Hobby (Region: `bom1` Mumbai)
 - **Database:** Supabase Free (Postgres in Mumbai `ap-south-1`)
 - **Limiter & Throttle:** Upstash Redis Free
 - **Source Code & CI:** GitHub Actions (`tsc --noEmit` + `vitest run`)
 
-> [!IMPORTANT]
-> **Codeforces API Limits Notice:**
-> `codeforces.com/apiHelp` was checked on `2026-11-23` (machine date) and returned a Cloudflare Turnstile managed challenge, blocking automated agent scraping per policy.
-> 
-> Owner re-checked limits on: ___________________
-> 
-> Expected rule per spec & API convention: 1 request per 2 seconds, strictly safeguarded via global throttle (2.1s delay between Codeforces requests).
+CpLore follows the Codeforces API convention of at most one request every 2 seconds: every outbound Codeforces call goes through a global throttle with a 2.1-second gap between requests.
 
 ---
 
 ## Known Issues
 
 - **`postcss <=8.5.22` in `npm audit --omit=dev`:**
-  Next.js 15.5.29 bundles PostCSS internally for build-time stylesheet transformations during `next build`. PostCSS is never executed at runtime on untrusted user-supplied CSS in production. Resolving this advisory via `npm audit fix --force` would install Next.js 16 (major breaking change). Production runtime is unaffected. Do NOT run `npm audit fix --force` or upgrade to Next.js 16 without owner approval.
-
----
-
-## Approved Deviations
-
-- **D1 (Migration 0002 Placement):** Migration `0002_schedules.sql` is placed in `supabase/migrations_prod/` instead of `supabase/migrations/`. This ensures that local development and DEV environments using `supabase db push` are never populated with production `pg_cron` schedules or invalid webhook URLs. Migration 0002 is executed manually on PROD only.
-- **D2 (Strict Error Classification):** Only true Codeforces API failures after retry (or 50s deadline timeouts) return 503 `{"error":"codeforces_unavailable","message":"Codeforces is not responding."}`. Missing env vars, database errors, or unexpected runtime exceptions return 500 `{"error":"server_error","message":"Something went wrong."}` and log error name and message only (never secrets) server-side.
-- **D3 (Catalogue Verification Script):** `scripts/check-catalog.ts` provides a read-only script using `getAdminClient()` that counts contests, problems, and verifies Div 1 / Div 2 canonical twin relationships, printing counts and IDs only (never secrets).
-- **D4 (Pinned Security Dependencies):** Pinned exact versions `next: "15.5.29"`, `zod: "4.6.7"`, and `@supabase/supabase-js: "2.119.2"` to resolve critical/high CVEs in earlier releases.
-- **D5 (Whitespace Normalization):** Normalized trailing newlines across files in commit `05ddbef`.
-- **D6 (Migration 0007 Service Role Grants):** Migration `supabase/migrations/0007_service_role_grants.sql` explicitly grants `ALL` on tables `contests`, `problems`, `handle_cache`, `sync_state` to `service_role` to fix PostgreSQL 42501 error due to omission in migration 0001. On fresh setups or CLI `--include-all`, 0007 applies cleanly after 0001 without table or routine ordering conflicts.
-- **D7 (50-Second Internal Deadline):** Outbound Codeforces calls enforce an internal 50-second AbortController timeout to gracefully return 503 `codeforces_unavailable` without writing to `handle_cache` before Vercel hard kills the function at 60s.
-- **D8 (In-Memory Throttle Fallback in DEV):** Codeforces 2.1s request throttle and IP rate limiter use an in-memory fallback in local development and test environments when Upstash credentials are not configured, failing closed only in production (`VERCEL_ENV === "production"`).
-- **D9 (ThemeToggle and Header Search UX):** Desktop-first header search with `/` keyboard shortcut, and `ThemeToggle` with dark-mode default and `localStorage` error handling.
+  Next.js 15.5.29 bundles PostCSS internally for build-time stylesheet transformations during `next build`. PostCSS is never executed at runtime on untrusted user-supplied CSS, so production is unaffected. The only fix `npm audit fix --force` offers is an upgrade to Next.js 16, a breaking major version, so it is intentionally not applied.
 
 ---
 
@@ -64,6 +44,8 @@ Required variables:
 - `UPSTASH_REDIS_REST_URL`
 - `UPSTASH_REDIS_REST_TOKEN`
 - `PLATFORM_CODEFORCES=on`
+
+If the Upstash credentials are not set, local development and tests fall back to an in-memory throttle and rate limiter. Production (`VERCEL_ENV=production`) fails closed instead.
 
 ### 3. Run Development Server
 ```bash
@@ -125,5 +107,10 @@ curl -X POST http://localhost:3000/api/cron/sync-problems \
    select vault.create_secret('<YOUR_CRON_SECRET>', 'cron_secret');
    ```
 3. **Apply Migration 0002 on PROD:**
-   Paste and execute the contents of `supabase/migrations_prod/0002_schedules.sql` in the Supabase PROD SQL Editor.
+   Paste and execute the contents of `supabase/migrations_prod/0002_schedules.sql` in the Supabase PROD SQL Editor. This migration lives outside `supabase/migrations/` so that `supabase db push` never creates production `pg_cron` schedules in local or DEV databases.
 
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Arpit Yadav

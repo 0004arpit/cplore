@@ -6,7 +6,7 @@ import {
   logServerError,
 } from "../lib/providers/codeforces/client";
 
-describe("classifyApiError pure error classifier (Task 3 / Spec )", () => {
+describe("classifyApiError pure error classifier", () => {
   it("classifies CodeforcesUnavailableError as 503 codeforces_unavailable", () => {
     const err = new CodeforcesUnavailableError("Network timeout to codeforces.com");
     const result = classifyApiError(err);
